@@ -207,9 +207,12 @@ test('Import official holidays creates only the six, files New Year\'s under the
       Object.assign({ id: 14, name: 'Turkey Day', year: 2027, dates: ['2027-11-25'] }, slots),            // Thanksgiving 2027 under another name
     ];
     _isRestoring = false;
-    const imp = y => { document.getElementById('holoff-year').value = String(y); const n0 = S.holidayDefs.length; importOfficialHolidays(); return S.holidayDefs.slice(n0).map(d => ({ name: d.name, year: d.year, dates: d.dates.slice().sort(), notes: d.notes })); };
-    const a26 = imp(2026), a27 = imp(2027), again27 = imp(2027), a30 = imp(2030);
-    return { a26, a27, again27, a30, msgs, audit: (S.auditLog || []).filter(e => e.action === 'holidayDef.importOfficial').map(e => e.detail) };
+    // rs-v141: the import also brings the existing holidays in line (one backup first), so it is awaited
+    const imp = async y => { document.getElementById('holoff-year').value = String(y); const n0 = S.holidayDefs.length; await importOfficialHolidays(); return S.holidayDefs.slice(n0).map(d => ({ name: d.name, year: d.year, dates: d.dates.slice().sort(), notes: d.notes })); };
+    const a26 = await imp(2026);
+    const existing = S.holidayDefs.filter(d => d.id >= 11 && d.id <= 14).map(d => ({ id: d.id, year: d.year, dates: d.dates.slice().sort() }));
+    const a27 = await imp(2027), again27 = await imp(2027), a30 = await imp(2030);
+    return { a26, a27, again27, a30, msgs, existing, audit: (S.auditLog || []).filter(e => e.action === 'holidayDef.importOfficial').map(e => e.detail) };
   }, { BUILD });
   // 2026: no New Year's (Dec 31, 2026 and Jan 1, 2027 are already held, under other names and Years), no MLK / Presidents' / Juneteenth / Columbus / Veterans
   expect(r.a26.map(d => d.name)).toEqual(['Memorial Day', 'Independence Day', 'Labor Day', 'Thanksgiving', 'Christmas Day']);
@@ -217,6 +220,14 @@ test('Import official holidays creates only the six, files New Year\'s under the
   expect(r.a26.find(d => d.name === 'Thanksgiving').dates).toEqual(['2026-11-26', '2026-11-28', '2026-11-29']);
   expect(r.msgs[0]).toContain('Thu Nov 26 + Sat–Sun Nov 28–29');            // the confirmation shows the real dates
   expect(r.msgs[0]).toMatch(/Already defined[\s\S]*New Year's[\s\S]*New Year's Eve/);
+  // rs-v141: the same import brings the holidays that already exist in line — the New Year's filed under its
+  // January year moves to the year that is ending. ("Turkey Day" is not a name the app knows as Thanksgiving:
+  // it counts as holding the day, so no second Thanksgiving is created, and it is left exactly as defined.)
+  expect(r.msgs[0]).toMatch(/Existing holidays brought in line[\s\S]*“NY” 2027 → filed under 2026/);
+  expect(r.existing).toEqual([
+    { id: 11, year: 2026, dates: ['2026-12-31'] }, { id: 12, year: 2026, dates: ['2026-12-31'] },
+    { id: 13, year: 2026, dates: ['2027-01-01', '2027-01-02', '2027-01-03'] },
+    { id: 14, year: 2027, dates: ['2027-11-25'] }]);
   // 2027: New Year's of 2027 = Dec 31, 2027 – Jan 2, 2028 (not Jan 1, 2027); Thanksgiving is held by "Turkey Day"
   expect(r.a27.map(d => d.name)).toEqual(['Memorial Day', 'Independence Day', 'Labor Day', 'Christmas Day', "New Year's"]);
   const ny27 = r.a27.find(d => d.name === "New Year's");

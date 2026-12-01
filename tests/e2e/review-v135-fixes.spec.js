@@ -234,6 +234,8 @@ async function holidayPractice(lib){
 const HOL = holidayPractice.toString();
 
 test('Holiday Call: an inline edit onto a 2027 holiday files the entry under 2027', async ({ page }) => {
+  // Thanksgiving 2026 has to be still to come: a holiday that is already over is not drawn (rs-v141).
+  await page.clock.setFixedTime(new Date(2026, 9, 1, 12));
   const r = await page.evaluate(async ({ lib, hol }) => {
     const L = new Function('return ' + lib)()();
     const H = await (new Function('return ' + hol)())(lib);
