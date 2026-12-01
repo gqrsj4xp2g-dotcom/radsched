@@ -87,20 +87,25 @@ test.beforeEach(async ({ page }) => {
 });
 
 test('Year-end rollover: a new date that is already a holiday of another season is flagged', async ({ page }) => {
-  // Rolling 2026 → 2027. "New Year's Eve" 2026-12-31 lands on 2027-12-31, which the official New Year's Day
-  // 2028 block (Jan 1 2028 is a Saturday: observed Fri Dec 31 2027) already holds — filed under 2028, so
-  // invisible to a check of the 2027 season only. "NY" 2027 also holds the source date 2026-12-31.
+  // Rolling 2026 → 2027. "Inventory Day" 2026-12-30 lands on 2027-12-30, which a holiday filed under ANOTHER season
+  // ("Winter Gala" 2028) already holds — invisible to a check of the 2027 season only — and its source date
+  // 2026-12-30 is already a 2027-season holiday under another name ("Stocktake" 2027).
+  // rs-v140: the row used to be "New Year's Eve" 2026-12-31 landing on the Dec 31, 2027 of an official "New Year's
+  // Day" 2028 block. New Year's is now ONE holiday per year (Dec 31 + the Jan 1 after it, filed under the year that
+  // is ending): a New Year's piece no longer rolls onto a Dec 31 another definition holds — it is not added at all,
+  // and the plan says which definition holds that New Year's. The flag itself is checked on a holiday of another kind.
   const r = await page.evaluate(async lib => {
     const L = new Function('return ' + lib)()();
-    const nyd28 = officialUSHolidays(2028).find(h => /new year/i.test(h.name));
     const slots = { drSlots: 1, irSlotsByGroup: { North: 1, South: 1 } };
     _isRestoring = true;
     L.clear();
     S.holidayDefs = [
       Object.assign({ id: 21, name: "New Year's Eve", year: 2026, dates: ['2026-12-31'] }, slots),
       Object.assign({ id: 22, name: 'Thanksgiving', year: 2026, dates: ['2026-11-26', '2026-11-27'] }, slots),
-      Object.assign({ id: 23, name: 'NY', year: 2027, dates: ['2026-12-31', '2027-01-01'] }, slots),
-      Object.assign({ id: 24, name: "New Year's Day", year: 2028, dates: nyd28.dates.slice(), notes: 'Official' }, slots),
+      Object.assign({ id: 23, name: 'Stocktake', year: 2027, dates: ['2026-12-30'] }, slots),
+      Object.assign({ id: 24, name: "New Year's Day", year: 2028, dates: ['2027-12-31', '2028-01-01', '2028-01-02'], notes: 'Official' }, slots),   // filed the old way
+      Object.assign({ id: 25, name: 'Inventory Day', year: 2026, dates: ['2026-12-30'] }, slots),
+      Object.assign({ id: 26, name: 'Winter Gala', year: 2028, dates: ['2027-12-30'] }, slots),
     ];
     S.nextId = Math.max(S.nextId || 0, 1000);
     L.done();
@@ -108,19 +113,23 @@ test('Year-end rollover: a new date that is already a holiday of another season 
     document.getElementById('yr-target').value = '2027'; previewYearRollover();
     // the plan row, and whether its rendered row in the wizard carries the ⚠ flag
     const shown = n => { const tr = [...document.querySelectorAll('#yr-result tr')].find(x => (x.children[1] || {}).textContent?.trim() === n); return tr ? tr.textContent.includes('⚠') : null; };
-    const row = n => { const p = _yrRolloverPlan.items.find(x => x.name === n) || {}; return { status: p.status, dst: p.dst, warn: p.warn || '', flagged: shown(n) }; };
-    return { nyd28: nyd28.dates, nye: row("New Year's Eve"), tg: row('Thanksgiving'),
+    const row = n => { const p = _yrRolloverPlan.items.find(x => x.name === n) || {}; return { status: p.status, dst: p.dst, warn: p.warn || '', reason: p.reason || '', flagged: shown(n) }; };
+    return { inv: row('Inventory Day'), ny: row("New Year's"), tg: row('Thanksgiving'),
       footnote: [...document.querySelectorAll('#yr-result .note.nw')].length };
   }, LIB);
-  expect(r.nyd28).toContain('2027-12-31');
-  expect(r.nye.status).toBe('add');
-  expect(r.nye.dst).toEqual(['2027-12-31']);
-  expect(r.nye.flagged).toBe(true);                    // the admin sees the row flagged (was: no warning)
+  expect(r.inv.status).toBe('add');
+  expect(r.inv.dst).toEqual(['2027-12-30']);
+  expect(r.inv.flagged).toBe(true);                    // the admin sees the row flagged (was: no warning)
   expect(r.tg.flagged).toBe(false);
-  expect(r.nye.warn).toContain('2027-12-31');          // the target date, shared with …
-  expect(r.nye.warn).toContain("New Year's Day");      // … the 2028 season's New Year's Day
-  expect(r.nye.warn).toContain('2026-12-31');          // its source date is already "NY" 2027
+  expect(r.inv.warn).toContain('2027-12-30');          // the target date, shared with …
+  expect(r.inv.warn).toContain('Winter Gala');         // … the 2028 season's holiday
+  expect(r.inv.warn).toContain('2026-12-30');          // its source date is already "Stocktake" 2027
+  expect(r.inv.warn).toContain('Stocktake');
+  expect(r.ny.status).toBe('skip');                    // rs-v140: no second holiday on Dec 31, 2027 …
+  expect(r.ny.reason).toContain("New Year's Day");     // … which "New Year's Day" (2028) already holds
+  expect(r.ny.reason).toContain('2028');
   expect(r.tg.status).toBe('add');
+  expect(r.tg.dst).toEqual(['2027-11-25', '2027-11-26', '2027-11-27', '2027-11-28']);   // rs-v140: with its weekend (the practice's Friday is kept)
   expect(r.tg.warn).toBe('');                          // no overlap, no warning
   expect(r.footnote).toBeGreaterThan(0);               // the shared-day footnote is shown
 });

@@ -4468,11 +4468,20 @@ tbody tr:hover{background:var(--bg3)}
       <div class="flex" style="gap:8px;align-items:flex-end;flex-wrap:wrap">
         <div class="fg m0"><label>Year</label>
           <input id="holoff-year" type="number" min="2024" max="2035" style="width:90px"></div>
-        <button class="bp bsm" onclick="importOfficialHolidays()" title="Create editable holiday definitions for all 11 federal holidays, using observed dates (a Saturday holiday is observed the preceding Friday, a Sunday holiday the following Monday)">📥 Import official holidays</button>
-        <button class="bt bsm" onclick="previewOfficialHolidays()" title="Show the official list with actual and observed dates without creating anything">👁 Preview list</button>
+        <button class="bp bsm" onclick="importOfficialHolidays()" title="Create editable holiday definitions for the six call holidays of this year — Memorial Day, Independence Day, Labor Day, Thanksgiving, Christmas Day and New Year's (Dec 31 of this year + Jan 1 after it) — each with its closest weekend">📥 Import official holidays</button>
+        <button class="bt bsm" onclick="previewOfficialHolidays()" title="Show the list with each holiday's dates without creating anything">👁 Preview list</button>
       </div>
       <div id="holoff-preview" class="fs-xs mt8" style="color:var(--txt2)"></div>
-      <div class="muted-xs mt8">Computed from the federal observance rules (no internet needed) — e.g. July 4, 2026 falls on a Saturday, so the observed holiday is Friday July 3. The scheduler's built-in blackout already honors observed dates; importing makes them visible and editable here and staffs holiday call slots.</div>
+      <div class="muted-xs mt8">The call holidays are Memorial Day, Independence Day, Labor Day, Thanksgiving, Christmas Day and New Year's. Each goes with its <strong>closest weekend</strong>: the holiday itself (and its observed day when it falls on a weekend) plus that Saturday and Sunday — a Wednesday holiday goes with the weekend after; days in between stay regular days. <strong>New Year's</strong> is one holiday, New Year's Eve plus the New Year's Day after it, and belongs to the year that is ending (2027: Dec 31, 2027 + Jan 1, 2028). Computed locally (no internet needed).</div>
+    </div>
+    <div class="ibox mb10" id="holalign-box">
+      <div class="card-title m0 mb8">Bring existing holidays in line</div>
+      <div class="muted-xs mb8">Checks the holidays already defined, and who is assigned to them, against the rule above. It proposes two things only: adding a call holiday's closest weekend where it is missing (whoever already holds the holiday gets the added days), and filing each New Year's under the year that is ending. It never merges holidays, removes a date or changes who is assigned. Preview first; Apply takes one backup and can be undone.</div>
+      <div class="flex" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <button class="bt bsm" onclick="previewHolAlign()">👁 Preview</button>
+        <button class="bp bsm" id="holalign-apply" style="display:none" onclick="applyHolAlign()">✓ Apply</button>
+      </div>
+      <div id="holalign-preview" class="fs-xs mt8" style="color:var(--txt2)"></div>
     </div>
     <div class="ibox mb10" >
       <div class="card-title" id="holdef-form-title">Create New Holiday</div>
@@ -4480,7 +4489,7 @@ tbody tr:hover{background:var(--bg3)}
         <div class="fg"><label>Holiday Name</label>
           <input id="holdef-name" placeholder="e.g. Thanksgiving 2026" oninput="_holdefSyncYear()"></div>
         <div class="fg"><label>Year</label>
-          <input id="holdef-year" type="number" min="2024" max="2035" oninput="_holdefYearTouched=true" title="The holiday season this counts toward (auto-assign, Counter, Schedule). Filled in from the dates until you type a year; a New Year block may include Dec 31 of the year before." style="width:90px"></div>
+          <input id="holdef-year" type="number" min="2024" max="2035" oninput="_holdefYearTouched=true" title="The holiday season this counts toward (auto-assign, Counter, Schedule). Filled in from the dates until you type a year. New Year's (Dec 31 + the Jan 1 after it) belongs to the year that is ending." style="width:90px"></div>
       </div>
       <div class="note ni" style="font-size:11px;margin-bottom:6px">
         One slot per pool. Set = <strong>1</strong> for each pool that needs a physician covering the whole block.
@@ -5437,9 +5446,10 @@ WHERE email = 'your-admin@example.com';</pre>
     <div class="card-title">🎆 Year-end rollover wizard</div>
     <div class="note ni" style="font-size:11px;margin-bottom:14px">
       Annual housekeeping for the practice. Clone last year's holiday
-      definitions forward: federal holidays on their official dates,
-      the others by their date or day-of-week pattern, with the same
-      slots and notes. Preview every change before applying — the
+      definitions forward: the call holidays on their official dates
+      with their closest weekend (every New Year's holiday becomes one:
+      Dec 31 + the Jan 1 after it), the others by their date or
+      day-of-week pattern, with the same slots and notes. Preview every change before applying — the
       wizard is idempotent and safe to re-run.
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
@@ -10394,6 +10404,9 @@ async function clearIRCalls(mode){
     : confirm(`Delete ${targets.length} IR call(s)? This cannot be undone.`);
   if(!ok) return;
   const ids=new Set(targets.map(c=>c.id));
+  // Audit trail (rs-v140): on 2026-11-30 "Reset All" removed every IR call and left no trace.
+  if(typeof _audit==='function') _audit('irCall.clear',{count:ids.size, scope:mode==='month'?`month ${ym}`:'all months',
+    holidayCalls:targets.filter(c=>_isHolidaySyncedCall(c)).length});
   S.irCalls=S.irCalls.filter(c=>!ids.has(c.id));
   triggerSave();
   if(typeof renderIRWeekBuilder==='function') renderIRWeekBuilder();
@@ -16052,7 +16065,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v139';
+const _SW_VERSION = 'rs-v140';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18227,7 +18240,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v139';
+const _RS_HTML_BUILD = 'rs-v140';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -19080,7 +19093,7 @@ function renderDash(){
   const hc={};
   const _hcSeen=new Set();
   S.holidays.forEach(h=>{
-    const key=`${h.physId}|${h.name}|${h.year}|${h.group}`;
+    const key=`${h.physId}|${_holCountName(h.name)}|${h.year}|${h.group}`;
     if(_hcSeen.has(key)) return;
     _hcSeen.add(key);
     if(!hc[h.physId])hc[h.physId]=0;
@@ -20671,6 +20684,7 @@ function clearDRShifts(mode){
   if(!targets.length){alert('No shifts match the current filters.');return;}
   if(!confirm(`Delete ${targets.length} ${desc}? This cannot be undone.`))return;
   const ids=new Set(targets.map(s=>s.id));
+  if(typeof _audit==='function') _audit('drShift.clear',{count:ids.size, scope:desc});   // rs-v140: a bulk clear leaves a trace
   S.drShifts=S.drShifts.filter(s=>!ids.has(s.id));
   triggerSave();
   _afterMutation();
@@ -20702,6 +20716,7 @@ function clearIRShifts(mode){
   if(!targets.length){alert('No IR shifts match the current filters.');return;}
   if(!confirm(`Delete ${targets.length} ${desc}? This cannot be undone.`))return;
   const ids=new Set(targets.map(s=>s.id));
+  if(typeof _audit==='function') _audit('irShift.clear',{count:ids.size, scope:desc});   // rs-v140: a bulk clear leaves a trace
   S.irShifts=S.irShifts.filter(s=>!ids.has(s.id));
   triggerSave();
   _afterMutation();
@@ -27020,7 +27035,7 @@ function renderHolCounter(){
   if(yrEl){
     const curSel=yrEl.value;
     const defYears=(S.holidayDefs||[]).map(d=>d.year).filter(Boolean);
-    const holYears=(S.holidays||[]).map(h=>h.year).filter(Boolean);
+    const holYears=(S.holidays||[]).map(h=>_holRowYear(h)).filter(Boolean);
     const curYr=new Date().getFullYear();
     const allYrs=[...new Set([...defYears, ...holYears, curYr-1, curYr, curYr+1, curYr+2])]
       .filter(Boolean).sort((a,b)=>b-a); // newest first
@@ -27036,9 +27051,10 @@ function renderHolCounter(){
   const yr  = document.getElementById('hcy')?.value || 'all';
 
   // All years present in data
-  const allYears = [...new Set(S.holidays.map(h => h.year))].filter(Boolean).sort();
+  // The Year an assignment counts under (_holRowYear): a New Year's counts under the year that is ending.
+  const allYears = [...new Set(S.holidays.map(h => _holRowYear(h)))].filter(Boolean).sort();
   const filtered = S.holidays.filter(h =>
-    (grp === 'ALL' || h.group === grp) && (yr === 'all' || h.year === +yr));
+    (grp === 'ALL' || h.group === grp) && (yr === 'all' || _holRowYear(h) === +yr));
 
   if(!filtered.length){
     document.getElementById('hol-counter').innerHTML =
@@ -27073,14 +27089,17 @@ function renderHolCounter(){
   // Deduplicate to blocks: name+year+group+physId = 1 assignment regardless of dates
   const seen=new Set();
   filtered.forEach(h => {
-    const key=`${h.physId}|${h.name}|${h.year}|${h.group}`;
+    // New Year's Eve, New Year's Day, "NY" and New Year's are one holiday (rs-v140): two pieces of
+    // one New Year held by one physician are one holiday call, and they share one line of history.
+    const _hn=_holCountName(h.name), _hy=_holRowYear(h);
+    const key=`${h.physId}|${_hn}|${_hy}|${h.group}`;
     if(seen.has(key)) return;
     seen.add(key);
     if(!data[h.physId]) data[h.physId] = {total:0, byYear:{}, byHol:{}, byGroup:_emptyByGroup()};
     const d = data[h.physId];
     d.total++;
-    d.byYear[h.year] = (d.byYear[h.year]||0) + 1;
-    d.byHol[h.name]  = (d.byHol[h.name]||0) + 1;
+    d.byYear[_hy] = (d.byYear[_hy]||0) + 1;
+    d.byHol[_hn]  = (d.byHol[_hn]||0) + 1;
     // Unknown group? Init lazily so legacy data with unexpected group values doesn't crash
     if(d.byGroup[h.group] === undefined) d.byGroup[h.group] = 0;
     d.byGroup[h.group] = (d.byGroup[h.group]||0) + 1;
@@ -27118,7 +27137,7 @@ function renderHolCounter(){
       allYears.forEach(year=>{
         // Total slots for this group in this year = distinct (defName+physId) from S.holidays for that group/year
         const slotsThisYear = new Set(
-          S.holidays.filter(h=>h.group===g && h.year===year).map(h=>`${h.name}|${h.physId}`)
+          S.holidays.filter(h=>h.group===g && _holRowYear(h)===year).map(h=>`${_holCountName(h.name)}|${h.physId}`)
         ).size;
         if(!slotsThisYear) return;
         poolPhys.forEach(p=>{
@@ -27130,7 +27149,7 @@ function renderHolCounter(){
           const myFte = _fy(p);
           const fairShare = slotsThisYear * (myFte / _gTotY);
           const actual = (new Set(
-            S.holidays.filter(h=>h.group===g && h.year===year && h.physId===p.id).map(h=>h.name)
+            S.holidays.filter(h=>h.group===g && _holRowYear(h)===year && h.physId===p.id).map(h=>_holCountName(h.name))
           )).size;
           if(fairByPhys[p.id]){
             fairByPhys[p.id].actTot += actual;
@@ -31732,7 +31751,7 @@ function addHoliday(){
   const _fy = _holAssignYear(name, date, yr);
   if(!_fy) return;
   const _yrNote = _fy.def && (_fy.year !== yr || _fy.name !== name)
-    ? `Filed under ${_fy.year}: the year of the "${_fy.name}" ${_fy.year} holiday definition.` : '';
+    ? `Filed under ${_fy.year}: the year of the "${_fy.name}" ${_fy.year} holiday definition.` : (_fy.why || '');
   name = _fy.name; yr = _fy.year;
   const p = S.physicians.find(x=>x.id===pid);
   if(!p) return;
@@ -39861,7 +39880,7 @@ function _predictiveSuggestions(){
   (S.holidays || []).forEach(h => {
     if(!h.date || h.date < cutoffISO) return;
     const s = ensure(h.physId);
-    const k = h.physId + '|' + (h.name||'') + '|' + (h.year||String(h.date).slice(0,4));
+    const k = h.physId + '|' + _holCountName(h.name||'') + '|' + (h.year||String(h.date).slice(0,4));
     if(!_holBlockSeen.has(k)){ _holBlockSeen.add(k); s.hol++; s.total++; }
     if(h.date > s.lastHol) s.lastHol = h.date;
   });
@@ -40283,7 +40302,7 @@ function renderAnnualReport(){
     const best = {};
     (S.holidays || []).forEach(h => {
       if(h.physId !== physId || !h.date) return;
-      const k = (h.name||'') + '|' + (h.year||String(h.date).slice(0,4));
+      const k = _holCountName(h.name||'') + '|' + (h.year||String(h.date).slice(0,4));
       if(!best[k] || h.date < best[k].date) best[k] = h;
     });
     return Object.values(best);
@@ -41627,6 +41646,11 @@ function _yrEaster(y){
   const n = h + l - 7 * m + 114;
   return _yrIso(new Date(y, Math.floor(n / 31) - 1, (n % 31) + 1));
 }
+// Federal holidays of a year as the rollover reads them: the six call holidays with their
+// blocks (officialUSHolidays) and the five others with the blocks they always had.
+function _yrFedList(y){
+  return officialUSHolidays(y).concat(typeof _fedOtherHolidays === 'function' ? _fedOtherHolidays(y) : []);
+}
 // Federal holiday a definition stands for: its name read the way the holiday
 // lottery reads names (_holHistCanonHoliday) with dates within a week of the
 // holiday, or dates that are exactly an official block. k = which year's
@@ -41636,7 +41660,8 @@ function _yrFedFor(def, ds){
   if(!ds.length || typeof officialUSHolidays !== 'function') return null;
   const canon = typeof _holHistCanonHoliday === 'function' ? _holHistCanonHoliday(def.name) : def.name;
   let best = null;
-  [0, -1, 1].forEach(k => officialUSHolidays(+def.year + k).forEach((h, i) => {
+  [0, -1, 1].forEach(k => _yrFedList(+def.year + k).forEach((h, i) => {
+    if(h.name === _HOL_NY) return;   // New Year's: one block per year, mapped by _yrMapDef itself
     const exact = h.dates.join() === ds.join();
     if(!exact && h.name !== canon) return;
     const dist = exact ? -1 : Math.min(...ds.map(d => Math.abs(_yrDays(h.actual, d))));
@@ -41668,11 +41693,27 @@ function _yrMapDef(def, target, allDefs){
   const ord = n => n + (['th', 'st', 'nd', 'rd'][n] || 'th');
   const DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  // New Year's (rs-v140): any New Year's definition — New Year's Day, New Year's Eve, "NY",
+  // New Year's — becomes the target year's ONE New Year's block: Dec 31 of the target year,
+  // the Jan 1 after it and their weekend (the wizard combines the source year's pieces).
+  if(typeof _holNYEnd === 'function' && _holNYEnd(ds, def.name) != null){
+    const ht = officialUSHolidays(target).find(h => h.name === _HOL_NY);
+    return { dst: ht.dates.slice(), how: `New Year's ${target}: Dec 31, ${target} + Jan 1, ${target + 1} with their weekend`, via: 'official', fed: ht, ny: true };
+  }
   const fed = _yrFedFor(def, ds);
   if(fed){
-    const ht = officialUSHolidays(target + fed.k)[fed.i], hs = fed.h;
+    const ht = _yrFedList(target + fed.k)[fed.i], hs = fed.h;
+    // A call holiday that holds its own day (not a "Day after …" or an "… Eve"): the target
+    // year's block — the holiday plus its closest weekend, as Import official holidays builds
+    // it. Days it holds beyond its own year's block (a Thanksgiving that includes the Friday)
+    // are kept: by their distance from a weekday-rule holiday, else by month/day.
+    if(hs.call && ds.some(d => hs.days.includes(d))){
+      const extra = ds.filter(d => !hs.dates.includes(d)).map(d => hs.kind === 'nth' ? addDays(ht.actual, _yrDays(hs.actual, d)) : _yrSameDay(d, shift));
+      return { dst: [...new Set([...ht.dates, ...extra])].sort(),
+        how: `official ${ht.name} ${target + fed.k} dates${extra.length ? ` + the same extra day${extra.length > 1 ? 's' : ''}` : ''}`, via: 'official', fed: ht };
+    }
     if(fed.exact) return { dst: ht.dates.slice(), how: `official ${ht.name} ${target + fed.k} dates`, via: 'official', fed: ht };
-    if(_FED_HOLIDAYS[fed.i].kind === 'nth')
+    if(hs.kind === 'nth')
       return { dst: ds.map(d => addDays(ht.actual, _yrDays(hs.actual, d))), how: `same days around ${ht.name} (${ht.actual})`, via: 'rule', fed: ht };
     // "Day after Christmas" on a Monday is the observed Christmas that year, but
     // it is still Dec 26 next year: a name relative to the holiday keeps its date.
@@ -41693,9 +41734,9 @@ function _yrMapDef(def, target, allDefs){
     const a = run.find(d => { const w = parseDateLocal(d).getDay(); return w >= 1 && w <= 5; }) || run[0];
     const ay = +a.slice(0, 4);
     let near = null;
-    [ay - 1, ay, ay + 1].forEach(y => officialUSHolidays(y).forEach((h, i) => {
+    [ay - 1, ay, ay + 1].forEach(y => _yrFedList(y).forEach((h, i) => {
       const dist = Math.min(...run.map(d => Math.abs(_yrDays(h.actual, d))));
-      if(dist <= (_FED_HOLIDAYS[i].kind === 'nth' ? 1 : 3) && (!near || dist < near.dist)) near = { h, i, y, dist };
+      if(dist <= (h.kind === 'nth' ? 1 : 3) && (!near || dist < near.dist)) near = { h, i, y, dist };
     }));
     const ps = prior ? +def.year - +prior.year : 0;
     const priorSame = priorDates.some(p => _yrSameDay(p, ps) === a);
@@ -41704,8 +41745,8 @@ function _yrMapDef(def, target, allDefs){
     if(easter){
       const e0 = _yrEaster(ay), e1 = _yrEaster(ay + shift);
       dstA = addDays(e1, _yrDays(e0, a)); how = `same days around Easter (${e1})`; rule = true;
-    } else if(near && _FED_HOLIDAYS[near.i].kind === 'nth' && !priorSame){
-      const ht = officialUSHolidays(near.y + shift)[near.i];
+    } else if(near && near.h.kind === 'nth' && !priorSame){
+      const ht = _yrFedList(near.y + shift)[near.i];
       dstA = addDays(ht.actual, _yrDays(near.h.actual, a)); how = `same days around ${ht.name} (${ht.actual})`; rule = true;
     } else {
       const r = _yrDateRule(a);
@@ -41747,10 +41788,31 @@ function previewYearRollover(){
   const targetDefs = defs.filter(d => d.year === target);
   const existingTargetNames = new Set(targetDefs.map(d => norm(d.name)));
 
+  // New Year's (rs-v140): every New Year's definition of the source year — New Year's Day,
+  // New Year's Eve, "NY", New Year's — is one holiday, so together they become ONE
+  // "New Year's" of the target year: Dec 31 of the target year, the Jan 1 after it and their
+  // weekend. (Each used to roll over on its own: two holidays on one Dec 31.) Slots: the
+  // larger of each pool's; notes kept. The first of them carries the combined row.
+  const isNY = d => typeof _holNYEnd === 'function' && _holNYEnd(d.dates || [], d.name) != null;
+  const nySrc = sourceDefs.filter(isNY);
+  const nyT = nySrc.length ? officialUSHolidays(target).find(h => h.name === _HOL_NY) : null;
+  const nyRow = def => {
+    const src = [...new Set(nySrc.flatMap(d => d.dates || []))].sort();
+    const names = nySrc.map(d => `“${d.name}”`).join(', ');
+    const held = defs.find(d => !nySrc.includes(d) && ((d.dates || []).some(x => nyT.days.includes(x)) || (d.year === target && norm(d.name) === norm(_HOL_NY))));
+    if(held) return { name: _HOL_NY, status: 'skip', reason: `Already defined: “${held.name}” (${held.year}) holds ${_holFmtDates(held.dates, true)}`, src, dst: [], ny: true };
+    return { name: _HOL_NY, status: 'add', sourceYr, srcId: def.id, parts: nySrc.map(d => d.id), ny: true, src, dst: nyT.dates.slice(),
+      how: `New Year's ${target}: Dec 31, ${target} + Jan 1, ${target + 1} with their weekend — one holiday${nySrc.length > 1 ? `, combining ${names}` : ` (from ${names})`}`,
+      via: 'official', fed: nyT, includeInApply: true };
+  };
   // Build the plan.
   const planned = new Set();
   const plan = sourceDefs.map(def => {
     const src = (def.dates || []).slice().sort();
+    if(isNY(def)){
+      if(def === nySrc[0]) return nyRow(def);
+      return { name: def.name, status: 'skip', reason: `Combined into “${_HOL_NY}” ${target} — one holiday: Dec 31 + the Jan 1 after it`, src, dst: [], ny: true };
+    }
     if(existingTargetNames.has(norm(def.name))){
       return { name: def.name, status: 'skip', reason: `Already exists for ${target}`, src, dst: [] };
     }
@@ -41771,7 +41833,7 @@ function previewYearRollover(){
     if(p.status !== 'add') return;
     const lbl = o => `“${o.name}”${+o.year !== target ? ` (${o.year})` : ''}`;
     const rows = plan.filter(q => q !== p && q.status === 'add').map(q => ({ name: q.name, year: target, dates: q.dst }));
-    const share = [...rows, ...defs.filter(d => d.id !== p.srcId)].map(o => { const hit = (o.dates || []).filter(d => p.dst.includes(d)); return hit.length ? `shares ${hit.join(', ')} with ${lbl(o)}` : ''; }).filter(Boolean);
+    const share = [...rows, ...defs.filter(d => !(p.parts || [p.srcId]).includes(d.id))].map(o => { const hit = (o.dates || []).filter(d => p.dst.includes(d)); return hit.length ? `shares ${hit.join(', ')} with ${lbl(o)}` : ''; }).filter(Boolean);
     const again = [...rows, ...targetDefs].map(o => { const hit = (o.dates || []).filter(d => p.src.includes(d)); return hit.length ? `its ${sourceYr} date ${hit.join(', ')} ${hit.length > 1 ? 'are' : 'is'} already ${lbl(o)} — the same holiday under another name?` : ''; }).filter(Boolean);
     p.warn = share.concat(again).join('; ');
     p.shares = share.length > 0;
@@ -41782,6 +41844,11 @@ function previewYearRollover(){
   const adds = plan.filter(p => p.status === 'add');
   const skips = plan.filter(p => p.status === 'skip');
   let html = `<div style="margin-bottom:10px;font-weight:600">Rolling ${sourceYr} → ${target}: ${adds.length} new holiday def(s), ${skips.length} skipped.</div>`;
+  // No New Year's in the plan and none defined for the target year: the source year has no New Year's holiday to
+  // copy (its own — Dec 31 + the Jan 1 after it — was never defined; what used to be filed under it was the year
+  // before's). The rollover copies only what exists, so it says so and points to the import, which adds it.
+  if(!nySrc.length && typeof _holNYHeld === 'function' && !_holNYHeld(target, defs))
+    html += `<div class="note nw" style="font-size:11px;margin-bottom:8px">⚠ No New Year's ${target} in this plan: no New Year's holiday is filed under ${sourceYr} to copy, and nothing holds Dec 31, ${target} or Jan 1, ${target + 1}. After applying, <strong>Holiday Call → Define Holidays → Import official holidays</strong> (Year ${target}) adds it and only what is missing.${!_holNYHeld(sourceYr, defs) ? ` ${sourceYr} has no New Year's either (Dec 31, ${sourceYr} + Jan 1, ${sourceYr + 1}): the same import, Year ${sourceYr}, adds that one.` : ''}</div>`;
   if(plan.length){
     html += '<table style="width:100%;font-size:12px"><thead><tr><th class="tal">Include</th><th class="tal">Holiday</th><th class="tal">Source date(s)</th><th class="tal">→ New date(s)</th><th class="tal">Status</th></tr></thead><tbody>';
     const mono = (d, color) => `<span style="font-family:ui-monospace,monospace;font-size:11px${color ? ';color:' + color : ''}">${escHtml(d)}</span>`;
@@ -41800,7 +41867,7 @@ function previewYearRollover(){
       </tr>`;
     });
     html += '</tbody></table>';
-    html += `<div class="note ni" style="font-size:11px;margin-top:8px">Federal holidays take the official ${target} dates, with the observed day and weekend block that Import official holidays uses. Blue dates follow a pattern (official dates, a day-of-week rule such as "3rd Mon of Apr", or days around a holiday); grey dates keep the same month/day. Slots and notes are copied from ${sourceYr}. Verify each before applying.</div>`;
+    html += `<div class="note ni" style="font-size:11px;margin-top:8px">The six call holidays take their ${target} block — the holiday plus its closest weekend, as Import official holidays builds it; the days in between stay regular days. Every New Year's holiday of ${sourceYr} becomes one “New Year's” ${target}: Dec 31, ${target} + Jan 1, ${target + 1} with their weekend. Blue dates follow a pattern (official dates, a day-of-week rule such as "3rd Mon of Apr", or days around a holiday); grey dates keep the same month/day. Slots and notes are copied from ${sourceYr}. Verify each before applying.</div>`;
     if(plan.some(p => p.shares)) html += `<div class="note nw" style="font-size:11px;margin-top:6px">⚠ A day in two holidays gets holiday call from each of them in every pool, but the IR call of that day or weekend keeps only one of those physicians. Untick one of the rows unless both are meant, but an unticked holiday is not carried into later years either (each rollover copies the latest year's definitions): add it back by hand for the next year that has it.</div>`;
   }
   result.innerHTML = html;
@@ -41822,7 +41889,9 @@ function applyYearRollover(){
   const plan = _yrRolloverPlan;
   // Re-check names at apply time: another session may have added some since the preview.
   const have = new Set((S.holidayDefs || []).filter(d => d.year === plan.target).map(d => String(d.name || '').trim().toLowerCase()));
-  const adds = plan.items.filter(p => p.status === 'add' && p.includeInApply !== false && !have.has(String(p.name || '').trim().toLowerCase()));
+  const adds = plan.items.filter(p => p.status === 'add' && p.includeInApply !== false && !have.has(String(p.name || '').trim().toLowerCase())
+    // New Year's: not when a definition added since the preview already holds its Dec 31 or Jan 1
+    && !(p.ny && p.fed && (S.holidayDefs || []).some(d => !(p.parts || []).includes(d.id) && (d.dates || []).some(x => (p.fed.days || []).includes(x)))));
   if(!adds.length){
     alert('Nothing selected to apply. Tick at least one row.');
     return;
@@ -41842,9 +41911,25 @@ function applyYearRollover(){
     // holiday lottery and leaves IR weekend call treating the weekend as regular.
     ['drSlots', 'irNorthSlots', 'irSouthSlots', 'irSlots'].forEach(k => { if(src[k] != null) newDef[k] = src[k]; });
     if(src.irSlotsByGroup) newDef.irSlotsByGroup = { ...src.irSlotsByGroup };
-    newDef.notes = (p.fed && OFFICIAL_NOTE.test(src.notes || ''))
-      ? (p.fed.observed !== p.fed.actual ? `Official (falls ${p.fed.actual}, observed ${p.fed.observed})` : 'Official')
-      : (src.notes || '');
+    const _offNote = (p.fed && p.fed.observed !== p.fed.actual && !(p.fed.days || []).includes(p.fed.observed))
+      ? `Official (falls ${p.fed.actual}, observed ${p.fed.observed})` : 'Official';
+    newDef.notes = (p.fed && OFFICIAL_NOTE.test(src.notes || '')) ? _offNote : (src.notes || '');
+    if(p.ny){
+      // One New Year's from the source year's pieces: each pool keeps the larger of their slots, their notes are kept.
+      const parts = (p.parts || [p.srcId]).map(id => S.holidayDefs.find(d => d.id === id)).filter(Boolean);
+      if(parts.length){
+        newDef.drSlots = Math.max(...parts.map(x => +x.drSlots || 0));
+        const by = {};
+        [...new Set([...getIRGroups(), ...parts.flatMap(x => Object.keys(x.irSlotsByGroup || {}))])].forEach(g => {
+          const v = Math.max(...parts.map(x => _irHolSlotsFor(x, g)));
+          if(v > 0 || parts.some(x => x.irSlotsByGroup && x.irSlotsByGroup[g] != null)) by[g] = v;
+        });
+        newDef.irSlotsByGroup = by;
+        newDef.irNorthSlots = by['North'] || 0; newDef.irSouthSlots = by['South'] || 0;
+        delete newDef.irSlots;
+        newDef.notes = [...new Set(parts.map(x => String(x.notes || '').trim()).filter(Boolean).map(n => OFFICIAL_NOTE.test(n) ? _offNote : n))].join('; ');
+      }
+    }
     S.holidayDefs.push(newDef);
   }
   if(typeof _audit === 'function') _audit('rollover.year', { target: plan.target, added: adds.map(p => p.name) });
@@ -43868,7 +43953,7 @@ function exportDRCallWorkbook(){
     .slice().sort((a,b)=>((a.dates||[])[0]||'')<((b.dates||[])[0]||'')?-1:1)
     .forEach(def=>{
       const ds=(def.dates||[]).slice().sort();
-      const span=ds.length?(ds.length===1?ds[0]:`${ds[0]} – ${ds[ds.length-1]}`):'';
+      const span=_holFmtDatesIso(ds);   // the real dates: a block can have a hole (rs-v140)
       const holdersFor=(sub,ws)=>[...new Set((S.holidays||[])
         .filter(h=>h.name===def.name&&(h.group||'')==='DR'&&(h.sub||'')===sub&&((h.wshift||'day')===ws)
                    &&String(h.year||'')===yr)
@@ -43890,7 +43975,7 @@ function exportDRCallWorkbook(){
   (S.holidays||[]).forEach(h=>{
     if((h.group||'')!=='DR'||h.physId==null) return;
     if(String(h.year||String(h.date||'').slice(0,4))!==yr) return;
-    const k=h.physId+'|'+(h.name||'');
+    const k=h.physId+'|'+_holCountName(h.name||'');
     if(holSeen.has(k))return; holSeen.add(k); g(h.physId).hol++;
   });
   // TWO SEPARATE COUNTERS (2026-08 policy): weekend call and holiday call
@@ -43963,9 +44048,10 @@ function exportAllCallWorkbook(yrDefault){
   // Holiday-tab entry follows that entry, so New Year's 2027 worked on Thu
   // 2026-12-31 — or New Year's 2028 on Sat 2028-01-01, recorded on Fri
   // 2027-12-31 — is listed and counted once, in the holiday's year, not in both
-  // workbooks. A holiday-synced call with no Holiday-tab entry keeps its date's year.
+  // workbooks. (rs-v140: New Year's belongs to the year that is ENDING — the Dec 31,
+  // 2027 + Jan 1–2, 2028 block is the 2027 workbook's; _holRowYear.) A holiday-synced call with no Holiday-tab entry keeps its date's year.
   const bk = h => [h.physId, h.name||'', h.group||'', h.wshift||'', h.sub||''].join('|');
-  const holYr = h => String(h.year || String(h.date).slice(0,4));
+  const holYr = h => String(_holRowYear(h) || String(h.date).slice(0,4));   // New Year's: the year that is ending (rs-v140)
   const holName = c => String(c.notes||'').replace(/\s*\(Holiday\)\s*$/, '');
   const irHolSrc = c => {   // the Holiday-tab entry this synced call came from (same physician, a date in its span)
     const end = c.callType === 'weekend' ? addDays(c.date, 3) : c.date;
@@ -44001,7 +44087,8 @@ function exportAllCallWorkbook(yrDefault){
     dates.sort();
     const from = dates[0], to = dates[dates.length - 1], dr = (h.group || '') === 'DR';
     if(!dr && irHolCover[h.physId] && dates.some(d => irHolCover[h.physId].has(d))) return;
-    rows.push([from, to, span(from, to), dr ? 'DR holiday call' : 'IR holiday call',
+    // Days = the real days: a holiday block can have a hole (Thu + Sat–Sun; the Friday is a regular day).
+    rows.push([from, to, _holFmtDays(dates), dr ? 'DR holiday call' : 'IR holiday call',
       (h.name || 'Holiday') + (dr && h.wshift ? (h.wshift === 'swing' ? ' · Swing' : ' · Day') : ''),
       dr ? (h.sub || 'General') : String(h.group || '').replace(/^IR-/, ''), '', nm(h.physId), h.notes || '']);
   });
@@ -44054,10 +44141,10 @@ function exportAllCallWorkbook(yrDefault){
   const T = {}, t = pid => T[pid] || (T[pid] = { wd: 0, ws: 0, ird: 0, irw: 0, drHol: new Set(), irHol: new Set() });
   (S.weekendCalls||[]).forEach(w => { if(!inYr(w.satDate || w.date) || w.physId == null) return; const x = t(w.physId); if((w.wshift||'day') === 'swing') x.ws++; else x.wd++; });
   irIn.forEach(({ c, hol, src }) => { if(c.physId == null) return; const x = t(c.physId);
-    if(hol){ if(!src) x.irHol.add(holName(c) + '|IR-' + (c.irGroup||'')); } else if(c.callType === 'weekend') x.irw++; else x.ird++; });
+    if(hol){ if(!src) x.irHol.add(_holCountName(holName(c)) + '|IR-' + (c.irGroup||'')); } else if(c.callType === 'weekend') x.irw++; else x.ird++; });
   Object.values(blocks).forEach(({ h }) => {
-    if((h.group || '') === 'DR') t(h.physId).drHol.add(h.name || '');
-    else t(h.physId).irHol.add((h.name||'') + '|' + (h.group||''));
+    if((h.group || '') === 'DR') t(h.physId).drHol.add(_holCountName(h.name || ''));
+    else t(h.physId).irHol.add(_holCountName(h.name||'') + '|' + (h.group||''));
   });
   const people = (S.physicians||[]).filter(p => T[p.id] || ((p.drFte > 0 || p.irFte > 0) && _physYearFraction(p, yr) > 0))
     .sort((a, b) => nm(a.id).localeCompare(nm(b.id)));
@@ -44095,9 +44182,9 @@ function exportHolidayXls(){
     (blocks[k]=blocks[k]||{h,dates:[]}).dates.push(h.date);
   });
   const rows=Object.values(blocks)
-    .map(({h,dates})=>{ dates.sort(); return {h,from:dates[0],to:dates[dates.length-1]}; })
+    .map(({h,dates})=>{ dates.sort(); return {h,from:dates[0],to:dates[dates.length-1],dates}; })
     .sort((a,b)=>a.from<b.from?-1:1)
-    .map(({h,from,to})=>[from===to?from:`${from} – ${to}`, h.name||'', h.group||'',
+    .map(({h,dates})=>[_holFmtDatesIso(dates), h.name||'', h.group||'',
       h.group==='DR'&&h.wshift?(h.wshift==='swing'?'Swing':'Day'):'', h.sub||'', _pnameCsv(h.physId), h.notes||'']);
   if(!rows.length){ if(typeof _toast==='function') _toast('No holiday assignments to export.','info'); return; }
   _xlsDownload('holiday-call', ['Dates','Holiday','Pool','Shift','Subspecialty','Physician','Notes'], rows);
@@ -44130,7 +44217,7 @@ function _tallyCompute(from,to){
   const _holSeen=new Set();
   (S.holidays||[]).forEach(h=>{
     if(!inR(h.date)||h.physId==null)return;
-    const k=h.physId+'|'+(h.name||'')+'|'+(h.year||String(h.date||'').slice(0,4));
+    const k=h.physId+'|'+_holCountName(h.name||'')+'|'+(h.year||String(h.date||'').slice(0,4));
     if(_holSeen.has(k))return;
     _holSeen.add(k);
     g(h.physId).hol++;
@@ -50233,7 +50320,7 @@ function _holCareerData(group){
   if(!physicians.length) return [];
   // All years with assignments in this pool
   const allYears=[...new Set(
-    S.holidays.filter(h=>h.group===group).map(h=>String(h.year))
+    S.holidays.filter(h=>h.group===group).map(h=>String(_holRowYear(h)))
   )].sort();
   return physicians.map(p=>{
     let cumBalance=0;
@@ -50255,7 +50342,7 @@ function _holCareerData(group){
 function _holCareerDataBeforeYear(group,beforeYear){
   const physicians=_holPoolPhysicians(group);
   const allYears=[...new Set(
-    S.holidays.filter(h=>h.group===group&&h.year<beforeYear).map(h=>String(h.year))
+    S.holidays.filter(h=>h.group===group&&_holRowYear(h)<beforeYear).map(h=>String(_holRowYear(h)))
   )].sort();
   return physicians.map(p=>{
     let cumBalance=0;
@@ -50293,7 +50380,7 @@ function renderHolCareerTally(){
   groups.forEach(grp=>{
     const data=_holCareerData(grp);
     if(!data.length){html+=`<div class="note ni mb10" >No ${labelOf(grp)} physicians configured.</div>`;return;}
-    const allYears=[...new Set(S.holidays.filter(h=>h.group===grp).map(h=>String(h.year)))].sort();
+    const allYears=[...new Set(S.holidays.filter(h=>h.group===grp).map(h=>String(_holRowYear(h))))].sort();
     html+=`<div class="card mb12" >
       <div class="card-title">${labelOf(grp)} Holiday Call — Career Balance
         <span style="font-size:11px;font-weight:400;color:var(--txt3);margin-left:8px">
@@ -50340,14 +50427,16 @@ function renderHolCareerTally(){
 
 
 // Count distinct holiday BLOCKS assigned to a physician (name+year+group = 1 block, not per date)
+// New Year's Eve / New Year's Day / "NY" / New Year's count under one name (_holCountName): two
+// pieces of ONE New Year held by the same physician are one holiday call (rs-v140).
 // group = 'DR' | 'IR-North' | 'IR-South' | 'all'
 function _holBlockCount(physId, group, year){
   const seen=new Set();
   S.holidays.filter(h=>
     h.physId===physId&&
     (group==='all'||h.group===group)&&
-    (year==null||h.year===+year)
-  ).forEach(h=>seen.add(`${h.name}|${h.year}|${h.group}`));
+    (year==null||_holRowYear(h)===+year)
+  ).forEach(h=>seen.add(`${_holCountName(h.name)}|${_holRowYear(h)}|${h.group}`));
   return seen.size;
 }
 
@@ -50357,8 +50446,8 @@ function _holBlockTotal(group, year){
   const seen=new Set();
   S.holidays.filter(h=>
     (group==='all'||h.group===group)&&
-    (year==null||h.year===+year)
-  ).forEach(h=>seen.add(`${h.name}|${h.year}|${h.group}`));
+    (year==null||_holRowYear(h)===+year)
+  ).forEach(h=>seen.add(`${_holCountName(h.name)}|${_holRowYear(h)}|${h.group}`));
   return seen.size;
 }
 
@@ -50429,33 +50518,42 @@ let _holdefYearTouched = false; // the admin typed a Year — stop filling it in
 
 // The Year on a holiday definition is its holiday SEASON: the auto-assigner,
 // Counter and Schedule group holidays by it. Dates normally fall in that
-// calendar year, but a New Year block can reach back a few days ("NY 2027"
-// holding 2026-12-31; the official import files a Saturday New Year's observed
-// Friday Dec 31 under the next year) and a Christmas block can run into early
-// January. So Dec 25 of the year before through Jan 7 of the year after is in season.
+// calendar year. New Year's — New Year's Eve plus the New Year's Day after it —
+// belongs to the year that is ENDING (rs-v140): New Year's 2027 is Dec 31, 2027
+// + Jan 1, 2028 with its weekend, so a season runs into the first week of the
+// next January. The window stays permissive at the other end too (Dec 25 of the
+// year before), so holidays filed the old way — "NY 2027" holding 2026-12-31 —
+// still validate; Define Holidays → Bring existing holidays in line re-files them.
 function _holdefInSeason(date, yr){
   return date >= `${yr-1}-12-25` && date <= `${yr+1}-01-07`;
 }
 // Season year for a set of dates: a year written in the name ("NY 2027") when
-// every date fits it; else, for a block holding Jan 1 but not the Christmas
-// Day before it, that Jan 1's year (the official New Year's block for a Monday
-// Jan 1 is Sat Dec 30 – Mon Jan 1, filed under the new year); otherwise the
-// calendar year most dates fall in (a tie goes to the later year).
+// every date fits it; else, for a New Year's block — one holding Jan 1 but not
+// the Christmas Day before it, or Dec 31, or days of the first week of January
+// under a New Year's name — the year of its Dec 31, i.e. Jan 1's year minus one
+// (rs-v140: New Year's belongs to the year that is ending; it used to be filed
+// under the January year); otherwise the calendar year most dates fall in (a
+// tie goes to the later year).
 function _holdefSeasonYear(dates, name){
   dates = dates || [];
   const m = /\b(20\d\d)\b/.exec(name || '');
   if(m && dates.every(d => _holdefInSeason(d, +m[1]))) return +m[1];
   const ny = dates.find(d => String(d).slice(4) === '-01-01');
-  if(ny && !dates.includes(`${+ny.slice(0, 4) - 1}-12-25`)) return +ny.slice(0, 4);
+  if(ny && !dates.includes(`${+ny.slice(0, 4) - 1}-12-25`)) return +ny.slice(0, 4) - 1;
+  const eve = dates.find(d => String(d).slice(4) === '-12-31');
+  if(eve) return +eve.slice(0, 4);
+  const nyEnd = _holNYEnd(dates, name);
+  if(nyEnd != null) return nyEnd;
   const n = {};
   dates.forEach(d => { const y = +String(d).slice(0, 4); if(y) n[y] = (n[y] || 0) + 1; });
   const ys = Object.keys(n).map(Number).sort((a, b) => (n[b] - n[a]) || (b - a));
   return ys.length ? ys[0] : null;
 }
-// Year a new definition starts on: this year, or next year once Christmas has passed.
+// Year a new definition starts on: this year. It no longer flips to next year
+// once Christmas has passed (rs-v140): what is left of the year is its own New
+// Year's (Dec 31 + the Jan 1 after it), which is filed under the year that is ending.
 function _holdefDefaultYear(){
-  const t = new Date();
-  return t.getFullYear() + ((t.getMonth() === 11 && t.getDate() > 25) ? 1 : 0);
+  return new Date().getFullYear();
 }
 // While adding a new holiday, keep the Year in step with its dates until the
 // admin types one. An existing definition's year is never changed this way.
@@ -50480,6 +50578,12 @@ function _holAssignYear(name, date, yr){
     const d = defs.find(x => +x.year === yr) || defs[0];
     return { year: +d.year, name: String(d.name), def: d };
   }
+  // New Year's belongs to the year that is ending (rs-v140): a New Year's assignment on
+  // Dec 26–31 is filed under that year, one on Jan 1–7 under the year before — whatever
+  // the Year box holds (it starts on the current year, the January year once Jan 1 is here).
+  const _ny = _holNYEnd([date], name);
+  if(_ny != null && _holIsNewYear(name))
+    return { year: _ny, name, def: null, why: _ny !== yr ? `Filed under ${_ny}: New Year's (Dec 31 + the Jan 1 after it) belongs to the year that is ending.` : '' };
   if(!(yr >= 2000 && yr <= 2100)) yr = _holdefSeasonYear([date], name) || _holdefDefaultYear();
   if(_holdefInSeason(date, yr)) return { year: yr, name, def: null };
   const fit = _holdefSeasonYear([date], name);
@@ -50555,10 +50659,18 @@ function renderHolDefList(){
   }).join('');
 }
 
-// ── Official US (federal) holidays ───────────────────────────────────────
+// ── Call holidays and official US (federal) holidays ─────────────────────
 // Computed locally from the OPM rules — no external feed. A holiday that
 // falls on Saturday is observed the preceding Friday; on Sunday, the
 // following Monday (so July 4 2026, a Saturday, is observed Fri July 3).
+//
+// rs-v140 — the CALL holidays, the only ones the official import creates, are
+// Memorial Day, Independence Day, Labor Day, Thanksgiving, Christmas Day and
+// New Year's. New Year's is ONE holiday: New Year's Eve (Dec 31 of year Y) plus
+// the New Year's Day after it (Jan 1 of Y+1), filed under year Y — the year
+// that is ENDING. The other federal holidays (MLK, Presidents', Juneteenth,
+// Columbus, Veterans) stay in this table only so that definitions of them that
+// already exist keep rolling over as before (_fedOtherHolidays).
 const _FED_HOLIDAYS=[
   {name:"New Year's Day",  kind:'fixed', mm:1,  dd:1},
   {name:'MLK Jr. Day',     kind:'nth',   mm:1,  nth:3,  dow:1},
@@ -50572,38 +50684,220 @@ const _FED_HOLIDAYS=[
   {name:'Thanksgiving',    kind:'nth',   mm:11, nth:4,  dow:4},
   {name:'Christmas Day',   kind:'fixed', mm:12, dd:25},
 ];
-// A holiday that falls around a weekend absorbs it into the call block:
+const _HOL_NY="New Year's";
+const _CALL_HOLIDAY_NAMES=['Memorial Day','Independence Day','Labor Day','Thanksgiving','Christmas Day'];
+// Is this a New Year's name — New Year's Day, New Year's Eve, NYE, "NY", New
+// Year's — as the app's name table reads it (_HOL_ALIASES)? They are one holiday.
+const _HOL_NY_NAMES=new Map();   // name → is it a New Year's name (asked once per row by the counters)
+function _holIsNewYear(name){
+  const k=String(name==null?'':name);
+  let v=_HOL_NY_NAMES.get(k);
+  if(v===undefined){
+    v=!/lunar|chinese|rosh|hijri|islamic|persian|nowruz|jewish/i.test(k) && _holHistCanonHoliday(k)===_HOL_NY;
+    if(_HOL_NY_NAMES.size>500) _HOL_NY_NAMES.clear();
+    _HOL_NY_NAMES.set(k,v);
+  }
+  return v;
+}
+// The name a holiday call is COUNTED under (lottery history, Counter, tallies):
+// every New Year's name counts as one holiday, so two pieces of one New Year
+// held by the same physician are one holiday call and renaming or combining
+// them resets nobody's history. Any other name counts as itself.
+function _holCountName(name){ return _holIsNewYear(name) ? _HOL_NY : name; }
+// The Year a holiday assignment COUNTS under (lottery history and tiers, Counter, All Call
+// workbook). Its own Year — except a New Year's assignment, which counts under the year that
+// is ending whatever Year it still carries: an assignment for Jan 1, 2027 filed the old way,
+// under 2027, is 2026's. So the 2027 draw and the 2027 counters never look at the New Year's
+// of Dec 31, 2026 + Jan 1, 2027, also before "Bring existing holidays in line" has re-filed it.
+function _holRowYear(h){
+  if(h && h.date && _holIsNewYear(h.name)){
+    const e=_holNYEnd([h.date], h.name);
+    if(e!=null) return e;
+  }
+  return h ? h.year : undefined;
+}
+// The year a New Year's block belongs to — the year of its Dec 31 — or null when
+// this is not a New Year's block. It is one when it has a New Year's name, or
+// holds a Dec 31 or a Jan 1, and every date lies between Dec 26 and Jan 7 of ONE
+// turn of the year (so a Christmas-to-New-Year stretch is not one).
+function _holNYEnd(dates, name){
+  const ds=(dates||[]).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(String(d||'')));
+  if(!ds.length) return null;
+  if(!_holIsNewYear(name) && !ds.some(d=>d.slice(5)==='12-31'||d.slice(5)==='01-01')) return null;
+  let y=null;
+  for(const d of ds){
+    const yy=+d.slice(0,4), md=d.slice(5);
+    const e=md>='12-26'?yy:(md<='01-07'?yy-1:null);
+    if(e==null||(y!=null&&e!==y)) return null;
+    y=e;
+  }
+  return y;
+}
+// Does a definition — of any Year, under any name — hold the New Year's of a YEAR: its
+// Dec 31 or the Jan 1 after it? Year 2027's New Year's is Dec 31, 2027 + Jan 1, 2028; the
+// one of Dec 31, 2026 + Jan 1, 2027 is 2026's, so once that one is filed where it belongs
+// 2027 can be left with no New Year's at all. Auto-Assign, the year-end rollover and
+// "Bring existing holidays in line" say so (they draw, copy and re-file only what is
+// defined) and point to Import official holidays, which adds it.
+function _holNYHeld(year, defs){
+  const a=`${+year}-12-31`, b=`${+year+1}-01-01`;
+  return (defs||S.holidayDefs||[]).some(d=>d&&(d.dates||[]).some(x=>x===a||x===b));
+}
+// History sheets: is a New Year's name the EVE — Dec 31 of the Year next to it ("New Year's
+// Eve", "NYE", "NY Eve")? A row with any other New Year's name and no date is read as it
+// always was, as Jan 1 of that Year: "New Year's Day" 2028, "NY" 2028 and "New Year's" 2028
+// are Jan 1, 2028 — the New Year's of 2027 (previewHolHistImport).
+function _holNYNameIsEve(raw){
+  return /years?eve|nyeve|^nye/.test(String(raw==null?'':raw).toLowerCase().replace(/[^a-z]/g,''));
+}
+// A call holiday's block (rs-v140): the holiday day(s) given — the federal
+// observed day included — plus the Saturday and Sunday of its ASSOCIATED
+// WEEKEND, the weekend with the fewest days strictly between it and the
+// holiday; a tie goes to the weekend after. A holiday day on a weekend takes
+// that weekend. So Mon and Tue go with the weekend before, Wed, Thu and Fri
+// with the weekend after. The days in between (the Friday after Thanksgiving)
+// are NOT part of the block: they are scheduled like any other day. Holiday
+// call covers the block, and the weekend auto-builders leave that weekend
+// alone (their holiday-weekend exclusion keys on any block date on Sat/Sun).
+function _extendBlockAroundWeekend(dates, taken){
+  const days=[...new Set(dates||[])].sort();
+  if(!days.length) return [];
+  const dowOf=d=>parseDateLocal(d).getDay();
+  const onWk=days.find(d=>{ const w=dowOf(d); return w===6||w===0; });
+  let sat;
+  if(onWk) sat=dowOf(onWk)===6?onWk:addDays(onWk,-1);
+  else{
+    const first=days[0], last=days[days.length-1];
+    const before=dowOf(first)-1, after=5-dowOf(last);   // days strictly between the holiday and each weekend
+    const satB=addDays(first,-(dowOf(first)+1)), satA=addDays(last,6-dowOf(last));
+    sat=before<after?satB:satA;
+    // That weekend already belongs to another call holiday (taken: a Set of its dates) → the next-closest
+    // one, on the other side. In 2030 and 2041 Christmas is a Wednesday and takes Dec 28–29, the weekend
+    // New Year's (Tue + Wed) is closest to; New Year's then goes with Jan 4–5. Every call holiday has a
+    // weekend, and no weekend belongs to two holidays.
+    if(taken&&(taken.has(sat)||taken.has(addDays(sat,1)))) sat=sat===satB?satA:satB;
+  }
+  return [...new Set([...days,sat,addDays(sat,1)])].sort();
+}
+// The block rule of the federal holidays that are not call holidays, unchanged:
 // Friday → the Sat+Sun after; Monday → the Sat+Sun before; a weekend-day
-// holiday completes its own weekend. Holiday call then covers the whole
-// stretch, and the weekend auto-builder skips those weekends automatically
-// (its holiday-weekend exclusion keys on any block date landing on Sat/Sun).
-function _extendBlockAroundWeekend(dates){
+// holiday completes its own weekend; Tue–Thu stay a single day.
+function _fedOtherBlock(dates){
   const set=new Set(dates);
   dates.forEach(d=>{
     const dow=parseDateLocal(d).getDay();
-    if(dow===5){ set.add(addDays(d,1)); set.add(addDays(d,2)); }   // Fri → weekend after
-    if(dow===1){ set.add(addDays(d,-2)); set.add(addDays(d,-1)); } // Mon → weekend before
-    if(dow===6){ set.add(addDays(d,1)); }                          // Sat → its Sunday
-    if(dow===0){ set.add(addDays(d,-1)); }                         // Sun → its Saturday
+    if(dow===5){ set.add(addDays(d,1)); set.add(addDays(d,2)); }
+    if(dow===1){ set.add(addDays(d,-2)); set.add(addDays(d,-1)); }
+    if(dow===6){ set.add(addDays(d,1)); }
+    if(dow===0){ set.add(addDays(d,-1)); }
   });
   return [...set].sort();
 }
-function officialUSHolidays(year){
+function _fedActual(h, year){
   const iso=(y,m,d)=>`${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
-  return _FED_HOLIDAYS.map(h=>{
-    let actual;
-    if(h.kind==='fixed') actual=iso(year,h.mm,h.dd);
-    else if(h.nth===-1){
-      const last=new Date(year,h.mm,0);
-      actual=iso(year,h.mm,last.getDate()-((last.getDay()-h.dow+7)%7));
-    } else {
-      const first=new Date(year,h.mm-1,1);
-      actual=iso(year,h.mm,1+((h.dow-first.getDay()+7)%7)+(h.nth-1)*7);
-    }
-    const dow=parseDateLocal(actual).getDay();
-    const observed=dow===6?addDays(actual,-1):(dow===0?addDays(actual,1):actual);
-    const dates=_extendBlockAroundWeekend([...new Set([observed,actual])]);
-    return {name:h.name, actual, observed, dates};
+  if(h.kind==='fixed') return iso(year,h.mm,h.dd);
+  if(h.nth===-1){
+    const last=new Date(year,h.mm,0);
+    return iso(year,h.mm,last.getDate()-((last.getDay()-h.dow+7)%7));
+  }
+  const first=new Date(year,h.mm-1,1);
+  return iso(year,h.mm,1+((h.dow-first.getDay()+7)%7)+(h.nth-1)*7);
+}
+function _fedObserved(actual){
+  const dow=parseDateLocal(actual).getDay();
+  return dow===6?addDays(actual,-1):(dow===0?addDays(actual,1):actual);
+}
+// The six call holidays of a YEAR, in date order. Each: name, actual (the
+// holiday; for New Year's the Jan 1 that follows the year), observed, days (the
+// holiday's own day(s): New Year's has two, Dec 31 and Jan 1), dates (the block).
+// officialUSHolidays(2027) holds New Year's Dec 31, 2027 – Jan 2, 2028 and NOT
+// Jan 1, 2027: that one is 2026's.
+function officialUSHolidays(year){
+  year=+year;
+  const out=_FED_HOLIDAYS.filter(h=>_CALL_HOLIDAY_NAMES.includes(h.name)).map(h=>{
+    const actual=_fedActual(h,year), observed=_fedObserved(actual);
+    return {name:h.name, kind:h.kind, call:true, actual, observed, days:[actual],
+      dates:_extendBlockAroundWeekend([...new Set([observed,actual])])};
+  });
+  const eve=`${year}-12-31`, actual=`${year+1}-01-01`, observed=_fedObserved(actual);
+  const taken=new Set(out.flatMap(h=>h.dates));
+  out.push({name:_HOL_NY, kind:'fixed', call:true, actual, observed, eve, days:[eve,actual],
+    dates:_extendBlockAroundWeekend([...new Set([eve,actual,observed])], taken)});
+  return out;
+}
+// The other federal holidays of a year, with the blocks they always had. Not
+// created by the import any more; read by the year-end rollover and the
+// history import so existing definitions of them behave exactly as before.
+function _fedOtherHolidays(year){
+  year=+year;
+  return _FED_HOLIDAYS.filter(h=>!_CALL_HOLIDAY_NAMES.includes(h.name)&&h.name!=="New Year's Day").map(h=>{
+    const actual=_fedActual(h,year), observed=_fedObserved(actual);
+    return {name:h.name, kind:h.kind, call:false, actual, observed, days:[actual],
+      dates:_fedOtherBlock([...new Set([observed,actual])])};
+  });
+}
+// A holiday block's real dates, compactly: "Thu Nov 25 + Sat–Sun Nov 27–28".
+// A block can have a hole — the days between a weekday holiday and its weekend
+// are regular days — so it is never shown as first → last (rs-v140).
+function _holDateRuns(dates){
+  const ds=[...new Set((dates||[]).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(String(d||''))))].sort();
+  const runs=[];
+  ds.forEach(d=>{ const r=runs[runs.length-1]; if(r&&addDays(r[r.length-1],1)===d) r.push(d); else runs.push([d]); });
+  return runs;
+}
+function _holFmtDates(dates, withYear){
+  const runs=_holDateRuns(dates);
+  if(!runs.length) return '';
+  const DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'], MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const dw=d=>DOW[parseDateLocal(d).getDay()], md=d=>`${MON[+d.slice(5,7)-1]} ${+d.slice(8,10)}`, yy=d=>d.slice(0,4);
+  const years=new Set(runs.flat().map(yy)), many=years.size>1;
+  const yr=d=>many?`, ${yy(d)}`:'';
+  const txt=runs.map(r=>{
+    const a=r[0], b=r[r.length-1];
+    if(a===b) return `${dw(a)} ${md(a)}${yr(a)}`;
+    if(a.slice(0,7)===b.slice(0,7)) return `${dw(a)}–${dw(b)} ${md(a)}–${+b.slice(8,10)}${yr(a)}`;
+    return `${dw(a)} ${md(a)}${yr(a)} – ${dw(b)} ${md(b)}${yr(b)}`;
+  }).join(' + ');
+  return txt+(withYear&&!many?`, ${[...years][0]}`:'');
+}
+// The same for spreadsheets, in ISO dates: "2027-11-25 + 2027-11-27 – 2027-11-28".
+function _holFmtDatesIso(dates){
+  return _holDateRuns(dates).map(r=>r.length===1?r[0]:`${r[0]} – ${r[r.length-1]}`).join(' + ');
+}
+// Days of the week only: "Thu + Sat–Sun".
+function _holFmtDays(dates){
+  const DOW=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'], dw=d=>DOW[parseDateLocal(d).getDay()];
+  return _holDateRuns(dates).map(r=>r.length===1?dw(r[0]):`${dw(r[0])}–${dw(r[r.length-1])}`).join(' + ');
+}
+// Where an official call holiday stands against the definitions that exist:
+//  held  — definitions of ANY year, under any name, that already hold one of its
+//          own day(s) (Dec 31, 2026 held by "New Year's Eve" 2026 and "NY" 2027);
+//          a same-named definition of that Year counts too. Such a holiday is
+//          already defined: the import does not create it again.
+//  taken — block dates (its weekend, its observed day) another definition holds.
+//          A block never includes a date another definition holds.
+function _holOfficialClash(h, year){
+  const defs=S.holidayDefs||[];
+  const held=defs.filter(d=>d&&((d.dates||[]).some(x=>h.days.includes(x))
+    ||(+d.year===+year&&String(d.name||'').trim().toLowerCase()===h.name.toLowerCase())));
+  const taken=h.dates.filter(x=>!h.days.includes(x)).map(x=>({date:x, def:defs.find(d=>d&&(d.dates||[]).includes(x))})).filter(t=>t.def);
+  return {held, taken};
+}
+// What Import official holidays would do for a year (no writes): per holiday
+// { h, held, dates (the block it would get), drop: [{date, by}] }.
+function _holOfficialPlan(year){
+  const used=new Map();   // date → holiday of this import that already has it
+  return officialUSHolidays(year).map(h=>{
+    const c=_holOfficialClash(h, year);
+    if(c.held.length) return {h, held:c.held, dates:[], drop:[]};
+    const drop=[];
+    const dates=h.dates.filter(d=>{
+      const t=c.taken.find(x=>x.date===d), by=t?`“${t.def.name}” ${t.def.year}`:(used.has(d)?`${used.get(d)} ${year}`:'');
+      if(by){ drop.push({date:d, by}); return false; }
+      return true;
+    });
+    dates.forEach(d=>used.set(d,h.name));
+    return {h, held:[], dates, drop};
   });
 }
 function _holoffYear(){
@@ -50613,36 +50907,343 @@ function _holoffYear(){
 function previewOfficialHolidays(){
   const year=_holoffYear();
   const host=document.getElementById('holoff-preview'); if(!host) return;
-  const defined=new Set((S.holidayDefs||[]).filter(d=>d.year===year).map(d=>String(d.name||'').toLowerCase()));
-  host.innerHTML=`<strong>${year}:</strong> `+officialUSHolidays(year).map(h=>
-    `${escHtml(h.name)} — ${escHtml(h.dates.length>1?h.dates[0]+' → '+h.dates[h.dates.length-1]:h.actual)}${h.observed!==h.actual?` <span class="fw6">(observed ${escHtml(h.observed)})</span>`:''}${defined.has(h.name.toLowerCase())?' <span class="tag tg" style="font-size:10px">defined</span>':''}`
-  ).join(' · ');
+  host.innerHTML=`<strong>${year}:</strong> `+_holOfficialPlan(year).map(x=>{
+    const h=x.h, obs=h.observed!==h.actual&&!h.days.includes(h.observed);
+    const d0=x.held[0], other=d0&&(String(d0.name||'').toLowerCase()!==h.name.toLowerCase()||+d0.year!==year);
+    return `${escHtml(h.name)} — ${escHtml(_holFmtDates(h.dates))}${obs?` <span class="fw6">(observed ${escHtml(_holFmtDates([h.observed]))})</span>`:''}`
+      +(d0?` <span class="tag tg" style="font-size:10px">defined${other?` as ${escHtml(`“${d0.name}” ${d0.year}`)}`:''}</span>`:'')
+      +(x.drop.length?` <span style="color:var(--amber,#d97706)">(without ${escHtml(_holFmtDates(x.drop.map(q=>q.date)))}: already part of ${escHtml([...new Set(x.drop.map(q=>q.by))].join(', '))})</span>`:'');
+  }).join(' · ');
 }
 function importOfficialHolidays(){
   if(!_adminOnly('manage holiday definitions')) return;
   const year=_holoffYear();
-  const list=officialUSHolidays(year);
-  const existing=new Set((S.holidayDefs||[]).filter(d=>d.year===year).map(d=>String(d.name||'').toLowerCase()));
-  const fresh=list.filter(h=>!existing.has(h.name.toLowerCase()));
-  if(!fresh.length){ if(typeof _toast==='function') _toast(`All ${list.length} official ${year} holidays are already defined.`,'info'); return; }
-  const lines=fresh.map(h=>`• ${h.name}: ${h.dates.join(', ')}${h.observed!==h.actual?` (falls ${h.actual}, observed ${h.observed})`:''}`).join('\n');
-  if(!confirm(`Create ${fresh.length} official US holiday definition${fresh.length===1?'':'s'} for ${year}?\n\nBlocks absorb adjacent weekends (a Fri/Mon holiday includes its weekend; weekend call skips those weekends):\n\n${lines}\n\nEach gets 1 slot per staffed IR group; DR staffing follows Settings → Holiday Call Needs. Edit or delete any of them below afterwards.`)) return;
+  const plan=_holOfficialPlan(year);
+  // Already defined: a definition of any year, under any name, holds the holiday's
+  // own day(s) (importing 2026 adds no New Year's while "New Year's Eve" holds Dec 31,
+  // 2026 and "New Year's Day" Jan 1, 2027), or one with its name exists for the year.
+  const fresh=plan.filter(x=>!x.held.length), skipped=plan.filter(x=>x.held.length);
+  if(!fresh.length){ if(typeof _toast==='function') _toast(`All ${plan.length} ${year} call holidays are already defined.`,'info'); return; }
+  const obsOf=h=>h.observed!==h.actual&&!h.days.includes(h.observed);
+  const lines=fresh.map(x=>`• ${x.h.name}: ${_holFmtDates(x.dates,true)}${obsOf(x.h)?` (falls ${x.h.actual}, observed ${x.h.observed})`:''}`
+    +(x.drop.length?`\n    without ${_holFmtDates(x.drop.map(q=>q.date))}: already part of ${[...new Set(x.drop.map(q=>q.by))].join(', ')}`:'')).join('\n');
+  const skipLines=skipped.map(x=>`• ${x.h.name}: ${x.held.map(d=>`“${d.name}” ${d.year} (${_holFmtDates(d.dates,true)})`).join(', ')}`).join('\n');
+  if(!confirm(`Create ${fresh.length} holiday definition${fresh.length===1?'':'s'} for ${year}?\n\nEach call holiday goes with its closest weekend: the holiday itself plus that Saturday and Sunday (days in between stay regular days; weekend call skips that weekend). New Year's is Dec 31 plus the Jan 1 after it, filed under the year that is ending.\n\n${lines}${skipped.length?`\n\nAlready defined — not created again:\n${skipLines}`:''}\n\nEach gets 1 slot per staffed IR group; DR staffing follows Settings → Holiday Call Needs. Edit or delete any of them below afterwards.`)) return;
   if(!S.holidayDefs) S.holidayDefs=[];
   // Only IR groups that actually have members get a slot — a memberless
   // group would create a permanently unfillable "stale" slot on every holiday.
   const irDefaults={};
   getIRGroups().forEach(g=>{ if(_holPoolPhysicians('IR-'+g).length) irDefaults[g]=1; });
-  fresh.forEach(h=>{
-    S.holidayDefs.push({id:S.nextId++, name:h.name, year, dates:[...h.dates],
+  fresh.forEach(x=>{
+    const h=x.h;
+    S.holidayDefs.push({id:S.nextId++, name:h.name, year, dates:[...x.dates],
       drSlots:1, irSlotsByGroup:{...irDefaults},
       irNorthSlots:irDefaults['North']||0, irSouthSlots:irDefaults['South']||0,
-      notes:h.observed!==h.actual?`Official (falls ${h.actual}, observed ${h.observed})`:'Official'});
+      notes:obsOf(h)?`Official (falls ${h.actual}, observed ${h.observed})`:'Official'});
   });
-  if(typeof _audit==='function') _audit('holidayDef.importOfficial',{year,added:fresh.length});
+  if(typeof _audit==='function') _audit('holidayDef.importOfficial',{year,added:fresh.length,names:fresh.map(x=>x.h.name),alreadyDefined:skipped.map(x=>x.h.name)});
   triggerSave();
   renderHolDefList();
   previewOfficialHolidays();
-  if(typeof _toast==='function') _toast(`✓ Added ${fresh.length} official ${year} holiday${fresh.length===1?'':'s'}.`,'ok');
+  if(typeof _toast==='function') _toast(`✓ Added ${fresh.length} ${year} holiday${fresh.length===1?'':'s'}${skipped.length?` · ${skipped.length} already defined`:''}.`,'ok');
+}
+// ── Holiday: bring existing holidays in line (rs-v140) ────────────────────────────
+// Define Holidays → "Bring existing holidays in line": Preview, then Apply.
+// It proposes two kinds of change to the definitions and assignments that
+// already exist, and nothing else:
+//  1. WEEKEND — a call holiday dated today or later that lacks its associated
+//     weekend (or its observed day) gets those dates. Whoever already holds the
+//     holiday in a pool gets the added days (same name, Year and pool: the block
+//     stays one unit and Auto-Assign does not draw it again), and the calendars
+//     are synced the usual way: the holder takes the IR weekend call of that
+//     Friday, replacing the regular one. It never merges definitions, never
+//     removes a date and never adds a date another definition already holds.
+//  2. YEAR — a New Year's definition or assignment whose Year is not the year of
+//     its Dec 31 is filed under the year that is ending. Definitions and their
+//     own assignments move together; WHO is assigned never changes.
+// _holAlignPlan reads only: a preview must never write S.
+
+// The call holiday (officialUSHolidays entry) an existing definition is: it has
+// that holiday's name, as the name table reads it, and holds one of its own days.
+function _holOfficialFor(def){
+  const ds=(def&&def.dates||[]).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(String(d||'')));
+  if(!ds.length) return null;
+  const ny=_holIsNewYear(def.name);
+  const canon=typeof _holHistCanonHoliday==='function'?_holHistCanonHoliday(def.name):def.name;
+  const years=new Set(); ds.forEach(d=>{ const y=+d.slice(0,4); years.add(y); years.add(y-1); });
+  for(const y of [...years].sort()){
+    for(const h of officialUSHolidays(y)){
+      if((h.name===_HOL_NY?ny:h.name===canon) && h.days.some(d=>ds.includes(d))) return Object.assign({year:y},h);
+    }
+  }
+  return null;
+}
+function _holAlignPlan(today){
+  today=today||fmtDate(new Date());
+  const valid=d=>/^\d{4}-\d{2}-\d{2}$/.test(String(d||''));
+  const defs=(S.holidayDefs||[]).filter(d=>d&&Array.isArray(d.dates)&&d.dates.some(valid))
+    .slice().sort((a,b)=>{ const x=[...a.dates].filter(valid).sort()[0], y=[...b.dates].filter(valid).sort()[0]; return x<y?-1:x>y?1:(a.id-b.id); });
+  const hols=S.holidays||[];
+  const lbl=d=>`“${d.name}” ${d.year}`;
+  const isHist=h=>String(h.notes||'').startsWith('Imported history');
+  const isIR=g=>g==='IR'||/^IR-/.test(g||'');
+
+  // ── 2. YEAR (worked out first: an added weekend's rows carry the Year the holiday ends up with) ──
+  const yearDefs=[], yearRows=[], claimed=new Set(), newYear=new Map();
+  defs.forEach(def=>{
+    const end=_holNYEnd(def.dates.filter(valid), def.name);
+    if(end==null||end===+def.year) return;
+    const rows=hols.filter(h=>h&&!claimed.has(h.id)&&h.name===def.name&&+h.year===+def.year&&valid(h.date)&&_holNYEnd([h.date],_HOL_NY)===end);
+    rows.forEach(h=>claimed.add(h.id));
+    newYear.set(def.id,end);
+    yearDefs.push({id:def.id, name:def.name, from:+def.year, to:end, dates:[...def.dates].filter(valid).sort(), rows:rows.map(h=>h.id)});
+  });
+  hols.forEach(h=>{
+    if(!h||claimed.has(h.id)||!valid(h.date)||!_holIsNewYear(h.name)) return;
+    const end=_holNYEnd([h.date],h.name);
+    if(end==null||end===+h.year) return;
+    // linked to a definition that stays where it is: it stays with it
+    if(defs.some(d=>d.name===h.name&&+d.year===+h.year&&d.dates.includes(h.date)&&!newYear.has(d.id))) return;
+    yearRows.push({id:h.id, name:h.name, date:h.date, physId:h.physId, group:h.group, from:+h.year, to:end});
+  });
+  // two definitions that end up with one name + Year share their links: say so
+  yearDefs.forEach(m=>{
+    const twin=defs.find(d=>d.id!==m.id&&String(d.name||'').trim().toLowerCase()===String(m.name||'').trim().toLowerCase()&&(newYear.has(d.id)?newYear.get(d.id):+d.year)===m.to);
+    if(twin) m.twin=twin.id;
+  });
+
+  // ── 1. WEEKEND ──
+  const weekend=[], info=[], plannedBy=new Map();   // date → definition that gets it in this plan
+  defs.forEach(def=>{
+    const ds=[...new Set(def.dates.filter(valid))].sort();
+    if(ds[ds.length-1]<today) return;                 // dated before today: left as it was worked
+    const off=_holOfficialFor(def);
+    if(!off) return;                                  // not one of the six call holidays
+    const missing=off.dates.filter(d=>!ds.includes(d));
+    if(!missing.length) return;
+    const add=[], blocked=[];
+    missing.forEach(d=>{
+      const o=defs.find(x=>x.id!==def.id&&x.dates.includes(d))||plannedBy.get(d);
+      if(o) blocked.push({date:d, by:o.id, byName:o.name, byYear:o.year});
+      else if(d>=today) add.push(d);
+    });
+    if(blocked.length){
+      const wk=blocked.some(b=>{ const w=parseDateLocal(b.date).getDay(); return w===6||w===0; });
+      const names=[...new Set(blocked.map(b=>`“${b.byName}”`))].join(', ');
+      info.push({defId:def.id, name:def.name, year:+def.year, dates:blocked.map(b=>b.date),
+        text:`${wk?'weekend':_holFmtDates(blocked.map(b=>b.date))} already held by ${names}`+(wk?` (${_holFmtDates(blocked.map(b=>b.date))})`:'')});
+    }
+    if(!add.length) return;
+    add.forEach(d=>plannedBy.set(d,def));
+    const yr=newYear.has(def.id)?newYear.get(def.id):+def.year;
+    const link=hols.filter(h=>h&&h.name===def.name&&+h.year===+def.year&&ds.includes(h.date));
+    // who holds it, per pool, in assignment order
+    const holders=[];
+    link.forEach(h=>{
+      let x=holders.find(q=>q.physId===h.physId&&q.group===h.group&&(q.sub||'')===(h.sub||'')&&(q.wshift||'')===(h.wshift||''));
+      if(!x){ x={group:h.group, physId:h.physId, sub:h.sub, wshift:h.wshift, tplId:h.id, history:isHist(h), dates:[]}; holders.push(x); }
+    });
+    holders.forEach(x=>{ x.dates=add.filter(d=>!hols.some(h=>h.physId===x.physId&&h.group===x.group&&h.name===def.name&&+h.year===+def.year&&h.date===d)); });
+    const item={defId:def.id, name:def.name, year:yr, holiday:off.name, have:ds, add, holders:holders.filter(x=>x.dates.length),
+      displaced:[], stays:[], open:[]};
+    // IR: the holder's holiday call takes the group's call slot of each added date (_syncHolidayToIRCall)
+    const irSeen=new Set();
+    item.holders.filter(x=>isIR(x.group)&&!x.history).forEach(x=>{
+      const p=_physById(x.physId);
+      if(!p||!p.irGroup||!(p.irFte>0)) return;
+      x.dates.forEach(d=>{
+        const slot=_holIRCallSlot(d), k=p.irGroup+'|'+slot.callType+'|'+slot.callDate;
+        if(irSeen.has(k)) return; irSeen.add(k);
+        (S.irCalls||[]).filter(c=>c.irGroup===p.irGroup&&c.callType===slot.callType&&c.date===slot.callDate
+          &&!(c.physId===x.physId&&_isHolidaySyncedCall(c))).forEach(c=>{
+          item.displaced.push({kind:'irCall', id:c.id, physId:c.physId, date:c.date, callType:c.callType, group:c.irGroup, notes:c.notes||'', by:x.physId});
+        });
+        item.irTakes=(item.irTakes||[]).concat([{physId:x.physId, group:p.irGroup, callType:slot.callType, date:slot.callDate}]);
+      });
+    });
+    // IR pools the holiday staffs that nobody holds yet: the regular call stays until Auto-Assign (or a manual pick) fills it
+    getIRGroups().forEach(g=>{
+      if(!(_irHolSlotsFor(def,g)>0)) return;
+      if(link.some(h=>{ const m=/^IR-(.+)$/.exec(h.group||''); const p=m?null:_physById(h.physId); return (m?m[1]:(p&&p.irGroup)||'')===g; })) return;
+      item.open.push('IR-'+g);
+      const seen=new Set();
+      add.forEach(d=>{
+        const slot=_holIRCallSlot(d), k=slot.callType+'|'+slot.callDate; if(seen.has(k)) return; seen.add(k);
+        (S.irCalls||[]).filter(c=>c.irGroup===g&&c.callType===slot.callType&&c.date===slot.callDate&&!_isHolidaySyncedCall(c))
+          .forEach(c=>item.stays.push({kind:'irCall', id:c.id, physId:c.physId, date:c.date, callType:c.callType, group:g}));
+      });
+    });
+    // DR: holiday call covers the added Saturday and Sunday
+    const drHeld=item.holders.some(x=>x.group==='DR'&&!x.history);
+    const drStaffed=(typeof _holNeedsActive==='function'&&_holNeedsActive())||+def.drSlots>0;
+    const wkCalls=(S.weekendCalls||[]).filter(w=>{ const sat=w.satDate||w.date, sun=w.sunDate||(sat?addDays(sat,1):''); return add.includes(sat)||add.includes(sun); });
+    if(drHeld){
+      wkCalls.forEach(w=>item.displaced.push({kind:'weekendCall', id:w.id, physId:w.physId, date:w.satDate||w.date, wshift:w.wshift||'day', sub:w.sub||''}));
+      const drIds=new Set(item.holders.filter(x=>x.group==='DR'&&!x.history).map(x=>x.physId));
+      // the existing DR rule (_syncHolDRDates): another physician's non-Home DR shift on a holiday date goes
+      const gone=(S.drShifts||[]).filter(s=>add.includes(s.date)&&s.shift!=='Home'&&!(drIds.size===1&&drIds.has(s.physId)));
+      if(gone.length) item.drShifts=gone.map(s=>s.id);
+    } else if(drStaffed){
+      if(!link.some(h=>h.group==='DR')) item.open.push('DR');
+      wkCalls.forEach(w=>item.stays.push({kind:'weekendCall', id:w.id, physId:w.physId, date:w.satDate||w.date, wshift:w.wshift||'day', sub:w.sub||''}));
+    }
+    weekend.push(item);
+  });
+  // Years left WITHOUT a New Year's — not a change this tool makes (it never creates a holiday), but said in
+  // the preview and after Apply: a year that has definitions once the re-filings above are done, is not over
+  // yet, and whose own New Year's (Dec 31 of that year, the Jan 1 after it) no definition holds. On the live
+  // data that is 2027: what was filed under it as New Year's is 2026's. moved: a New Year's leaves that year here.
+  const noNY=[...new Set(defs.map(d=>newYear.has(d.id)?newYear.get(d.id):+d.year))].filter(y=>isFinite(y)&&y>0)
+    .sort((a,b)=>a-b).filter(y=>`${y+1}-01-01`>=today&&!_holNYHeld(y,defs))
+    .map(y=>({year:y, moved:yearDefs.some(m=>m.from===y)}));
+  return {today, weekend, year:{defs:yearDefs, rows:yearRows}, info, noNY,
+    changes:weekend.length+yearDefs.length+yearRows.length};
+}
+// "2027 has no New Year's" — the note of the preview and of the Apply result (plan.noNY).
+function _holAlignNoNYHtml(noNY, applied){
+  if(!noNY||!noNY.length) return '';
+  return `<div class="note nw" style="font-size:12px;margin-top:6px">`+noNY.map(n=>
+    `<div><strong>${n.year} has no New Year's holiday${applied?' now':''}:</strong> nothing holds Dec 31, ${n.year} or Jan 1, ${n.year+1}`
+    +(n.moved?` (the New Year's filed under ${n.year} ${applied?'until now was':'is'} ${n.year-1}'s)`:'')
+    +`. This tool does not create holidays — <strong>Import official holidays</strong> above, Year ${n.year}, adds it (and only what is missing); Auto-Assign ${n.year} draws it after that.</div>`).join('')+`</div>`;
+}
+let _holAlignShown=null;   // the plan the admin last saw (JSON): Apply does exactly that, or nothing
+function _holAlignKey(plan){ return JSON.stringify([plan.weekend, plan.year]); }
+function previewHolAlign(today){
+  if(!_adminOnly('preview bringing holidays in line')) return;
+  const host=document.getElementById('holalign-preview'); if(!host) return;
+  const plan=_holAlignPlan(today);
+  _holAlignShown=plan.changes?_holAlignKey(plan):null;
+  const e=escHtml, who=id=>pnameHtml(id);
+  const pool=g=>g==='DR'?'DR':(/^IR-(.+)$/.exec(g||'')?'IR '+g.slice(3):String(g||''));
+  let html='';
+  if(plan.weekend.length){
+    html+=`<div class="fw6" style="margin:6px 0 4px">Weekend — ${plan.weekend.length} holiday${plan.weekend.length===1?'':'s'} get${plan.weekend.length===1?'s':''} the closest weekend</div><ul style="margin:0 0 6px 18px">`;
+    plan.weekend.forEach(it=>{
+      const lines=[];
+      it.holders.forEach(x=>lines.push(`${e(pool(x.group))}${x.wshift&&x.group==='DR'?` (${e(x.sub||'General')} · ${x.wshift==='swing'?'Swing':'Day'})`:''}: ${who(x.physId)} holds it and gets the added day${x.dates.length===1?'':'s'}${x.history?' (history entry: calendars untouched)':''}.`));
+      (it.irTakes||[]).forEach(t=>{
+        const out=it.displaced.filter(c=>c.kind==='irCall'&&c.group===t.group&&c.callType===t.callType&&c.date===t.date);
+        const slot=t.callType==='weekend'?`IR ${e(t.group)} weekend call of ${e(_holFmtDates([t.date]))} (Fri→Mon)`:`IR ${e(t.group)} call of ${e(_holFmtDates([t.date]))}`;
+        lines.push(out.length
+          ? `Replaces ${out.map(c=>`${who(c.physId)}'s ${_isHolidaySyncedCall(c)?'holiday':'regular'}`).join(' and ')} ${slot} with ${who(t.physId)}'s holiday call.`
+          : `${who(t.physId)} takes the ${slot} as holiday call (nobody holds it now).`);
+      });
+      const wkOut=it.displaced.filter(c=>c.kind==='weekendCall');
+      if(wkOut.length) lines.push(`Removes the regular DR weekend call of ${e(_holFmtDates([...new Set(wkOut.map(c=>c.date))]))} (${wkOut.map(c=>`${who(c.physId)} · ${c.wshift==='swing'?'Swing':'Day'}${c.sub?' · '+e(c.sub):''}`).join('; ')}): DR holiday call covers that weekend.`);
+      if(it.drShifts&&it.drShifts.length) lines.push(`${it.drShifts.length} DR shift${it.drShifts.length===1?'':'s'} of other physicians on the added day${it.add.length===1?'':'s'} ${it.drShifts.length===1?'is':'are'} cleared, as on any DR holiday date.`);
+      if(it.open.length) lines.push(`Not assigned yet: ${it.open.map(g=>e(pool(g))).join(', ')} — nothing to extend; Auto-Assign draws the whole block.`);
+      const stI=it.stays.filter(c=>c.kind==='irCall'), stW=it.stays.filter(c=>c.kind==='weekendCall');
+      if(stI.length) lines.push(`Stays until that holiday call is assigned (it then takes its place): ${stI.map(c=>`${who(c.physId)}'s IR ${e(c.group)} ${c.callType==='weekend'?'weekend call':'call'} of ${e(_holFmtDates([c.date]))}`).join('; ')}.`);
+      if(stW.length) lines.push(`Stays, and overlaps holiday call once DR is assigned — clear it on the DR weekend page then: regular DR weekend call of ${e(_holFmtDates([...new Set(stW.map(c=>c.date))]))} (${stW.map(c=>who(c.physId)).join(', ')}).`);
+      html+=`<li><strong>${e(it.name)}</strong> ${it.year} (${e(_holFmtDates(it.have,true))}): add <strong>${e(_holFmtDates(it.add,true))}</strong>`
+        +` <span class="txt3">→ ${e(_holFmtDates([...it.have,...it.add],true))}</span>`
+        +(lines.length?`<ul style="margin:2px 0 4px 16px">${lines.map(l=>`<li>${l}</li>`).join('')}</ul>`:'')+`</li>`;
+    });
+    html+='</ul>';
+  }
+  const ny=plan.year;
+  if(ny.defs.length||ny.rows.length){
+    html+=`<div class="fw6" style="margin:6px 0 4px">Year — New Year's is filed under the year that is ending</div><ul style="margin:0 0 6px 18px">`;
+    ny.defs.forEach(m=>{
+      html+=`<li><strong>“${e(m.name)}”</strong> ${m.from} → <strong>${m.to}</strong> (${e(_holFmtDates(m.dates,true))})${m.rows.length?` with its ${m.rows.length} assignment${m.rows.length===1?'':'s'}`:''}`
+        +(m.twin!=null?` <span style="color:var(--amber,#d97706)">— another “${e(m.name)}” ${m.to} exists: the two will share their assignments; rename one.</span>`:'')+`</li>`;
+    });
+    if(ny.rows.length){
+      const by={}; ny.rows.forEach(r=>{ const k=`${r.name}|${r.from}|${r.to}`; (by[k]=by[k]||[]).push(r); });
+      Object.values(by).forEach(rs=>{
+        html+=`<li>${rs.length} assignment${rs.length===1?'':'s'} with no definition — “${e(rs[0].name)}” ${rs[0].from} → <strong>${rs[0].to}</strong> (${e(_holFmtDatesIso(rs.map(r=>r.date)))})</li>`;
+      });
+    }
+    html+='</ul>';
+  }
+  if(!plan.changes) html+='<div class="note ns" style="font-size:12px">Nothing to change: every call holiday dated today or later has its weekend, and every New Year\'s is filed under the year that is ending.</div>';
+  if(plan.info.length){
+    html+=`<div class="txt3" style="margin-top:6px">Left as they are:</div><ul style="margin:0 0 6px 18px" class="txt3">`
+      +plan.info.map(i=>`<li>“${e(i.name)}” ${i.year}: ${e(i.text)}</li>`).join('')+'</ul>';
+  }
+  html+=_holAlignNoNYHtml(plan.noNY, false);
+  if(plan.changes) html+=`<div class="muted-xs">Nobody's assignment changes hands except the regular calls named above. Apply takes one backup first and can be undone.</div>`;
+  host.innerHTML=html;
+  const btn=document.getElementById('holalign-apply'); if(btn) btn.style.display=plan.changes?'':'none';
+  return plan;
+}
+async function applyHolAlign(today){
+  if(!_adminOnly('bring holidays in line')) return;
+  const stale=()=>{
+    const now=_holAlignPlan(today);
+    if(_holAlignShown&&now.changes&&_holAlignKey(now)===_holAlignShown) return null;
+    const had=!!_holAlignShown;
+    previewHolAlign(today);
+    if(typeof _toast==='function') _toast(had?'The holidays changed since this preview, so nothing was applied. Check the new preview and apply again.':'Run the preview first.','warn');
+    return true;
+  };
+  if(stale()) return;
+  // One pre-bulk backup, so the whole change can be rolled back from Settings → Backups.
+  if(typeof _snapshotBeforeBulk==='function'){
+    try{ await _snapshotBeforeBulk('holiday-align'); }catch(_){}
+  }
+  if(stale()) return;   // changed by another session while the backup was taken
+  const plan=_holAlignPlan(today);
+  // One undo step holding the state before: Undo puts everything back exactly.
+  let mark=-1;
+  if(typeof _undoSnapshot==='function'&&typeof _undoStack!=='undefined'){
+    _undoSuppressNext=false; _undoLastSnapAt=0; _undoSnapshot('bring holidays in line'); mark=_undoStack.length;
+  }
+  const defById=id=>(S.holidayDefs||[]).find(d=>d.id===id), holById=new Map((S.holidays||[]).map(h=>[h.id,h]));
+  // 2. YEAR — definitions (in date order) and their own assignments together, then the ones without a definition
+  let movedRows=0;
+  plan.year.defs.forEach(m=>{
+    const d=defById(m.id); if(!d) return;
+    d.year=m.to;
+    m.rows.forEach(id=>{ const h=holById.get(id); if(h){ h.year=m.to; movedRows++; } });
+  });
+  plan.year.rows.forEach(r=>{ const h=holById.get(r.id); if(h){ h.year=r.to; movedRows++; } });
+  // 1. WEEKEND — add the dates, extend the holders' assignments, sync the calendars
+  let addedRows=0; const gone={irCalls:0, weekendCalls:0, drShifts:0};
+  plan.weekend.forEach(it=>{
+    const d=defById(it.defId); if(!d) return;
+    d.dates=[...new Set([...(d.dates||[]),...it.add])].sort();
+    const n0={ir:(S.irCalls||[]).length, dr:(S.drShifts||[]).length};
+    it.holders.forEach(x=>{
+      const tpl=holById.get(x.tplId); if(!tpl) return;
+      x.dates.forEach(date=>{
+        const row={id:S.nextId++, name:d.name, date, year:d.year, physId:tpl.physId, group:tpl.group};
+        if(tpl.sub!==undefined) row.sub=tpl.sub;
+        if(tpl.wshift!==undefined) row.wshift=tpl.wshift;
+        row.notes=tpl.notes||'';
+        S.holidays.push(row); addedRows++;
+      });
+    });
+    const wkIds=new Set(it.displaced.filter(c=>c.kind==='weekendCall').map(c=>c.id));
+    if(wkIds.size){ gone.weekendCalls+=wkIds.size; S.weekendCalls=S.weekendCalls.filter(w=>!wkIds.has(w.id)); }
+    gone.irCalls+=it.displaced.filter(c=>c.kind==='irCall').length;
+    // the app's normal calendar sync for the added days (as a new assignment gets): history entries never sync
+    it.holders.filter(x=>!x.history).forEach(x=>{
+      if(x.group==='IR'||/^IR-/.test(x.group||'')) _syncHolIRDates(x.physId, x.dates, d.name);
+      else if(x.group==='DR') _syncHolDRDates(x.physId, x.dates, d.name);
+    });
+    gone.drShifts+=Math.max(0,n0.dr-(S.drShifts||[]).length);
+  });
+  if(typeof _audit==='function') _audit('holiday.align',{
+    weekend:plan.weekend.map(it=>({defId:it.defId, name:it.name, year:it.year, added:it.add,
+      extended:it.holders.map(x=>({physId:x.physId, group:x.group, dates:x.dates})),
+      displaced:it.displaced.map(c=>({kind:c.kind, id:c.id, physId:c.physId, date:c.date}))})),
+    year:plan.year.defs.map(m=>({defId:m.id, name:m.name, from:m.from, to:m.to, rows:m.rows.length}))
+      .concat(plan.year.rows.length?[{orphanRows:plan.year.rows.map(r=>({id:r.id, name:r.name, date:r.date, from:r.from, to:r.to}))}]:[]),
+    rowsAdded:addedRows, rowsRefiled:movedRows, removed:gone});
+  triggerSave();
+  if(mark>=0&&_undoStack.length>mark) _undoStack.splice(mark);   // one step, the state before
+  _holAlignShown=null;
+  renderHolDefList();
+  previewOfficialHolidays();
+  const host=document.getElementById('holalign-preview');
+  const nW=plan.weekend.length, nY=plan.year.defs.length+plan.year.rows.length;
+  if(host) host.innerHTML=`<div class="note ns" style="font-size:12px">✓ Applied: ${nW} holiday${nW===1?'':'s'} got ${nW===1?'its':'their'} weekend (${addedRows} assignment day${addedRows===1?'':'s'} added) · ${nY} New Year's re-filing${nY===1?'':'s'}. Undo (Ctrl/Cmd+Z) puts it all back.</div>`+_holAlignNoNYHtml(plan.noNY, true);
+  const btn=document.getElementById('holalign-apply'); if(btn) btn.style.display='none';
+  if(document.getElementById('irc-mo')&&typeof renderIRCal==='function') renderIRCal();
+  if(document.getElementById('drc-mo')&&typeof renderDRCal==='function') renderDRCal();
+  if(typeof _toast==='function') _toast('✓ Holidays brought in line.','ok');
 }
 function holdefAddDate(){
   const dt = document.getElementById('holdef-add-date')?.value;
@@ -50742,6 +51343,17 @@ function submitHolDef(){
       const ye = document.getElementById('holdef-year'); if(ye) ye.value = alt;
     } else if(!confirm(`${msg}\n\nSave it under ${year} anyway?`)) return;
   }
+  // New Year's belongs to the year that is ENDING (rs-v140). A New Year's block saved under
+  // another Year (the January year, as it used to be filed) is checked with the admin; a
+  // year written in the name is taken as meant.
+  { const _ny = _holNYEnd(_holdefDates, name);
+    if(_ny != null && _ny !== year && !new RegExp('\\b' + year + '\\b').test(name)){
+      const _nAsg = d && _ny !== d.year ? _holDefFollowers(d, name, _ny, _holdefDates).move.length : 0;
+      if(confirm(`"${name}" (${_holFmtDates(_holdefDates, true)}) is the New Year's of ${_ny}: New Year's Eve and the New Year's Day after it are one holiday that belongs to the year that is ending (auto-assign, Counter, All Call workbook).\n\nOK: file it under ${_ny}${_nAsg ? ` (its ${_nAsg} existing assignment${_nAsg===1?' moves':'s move'} with it)` : ''}.\nCancel: keep ${year}.`)){
+        year = _ny;
+        const ye = document.getElementById('holdef-year'); if(ye) ye.value = _ny;
+      }
+    } }
   // Assignments find their holiday by name + Year, so a second definition with the same
   // name and Year gets mixed up with it: each counts the other's assignments toward its
   // slots and Auto-Assign skips the one that looks filled. Renaming "NY" 2027 to "New
@@ -50983,6 +51595,7 @@ function saveEditHoliday(id){
     if(!_fy) return;
     if(_fy.def && (_fy.year !== yr || _fy.name !== name))
       _yrNote = `Filed under ${_fy.year}: the year of the "${_fy.name}" ${_fy.year} holiday definition.`;
+    else if(_fy.why) _yrNote = _fy.why;
     name = _fy.name; yr = _fy.year;
   }
   const wasIR = (h.group==='IR' || /^IR-/.test(h.group||''));
@@ -51175,8 +51788,9 @@ function downloadHolHistTemplate(){
 // Canonical holiday naming so sheet variants ("July 4th", "Xmas", "TG")
 // line up with the app's definitions and with each other for dedup.
 const _HOL_ALIASES = [
-  [/newyear.?seve|nye$/,            "New Year's Eve"],
-  [/newyear/,                       "New Year's Day"],
+  // New Year's Eve, New Year's Day, "NYE", "NY" and New Year's are ONE holiday (rs-v140): Dec 31
+  // plus the Jan 1 after it. One name, so they share one history and are never counted twice.
+  [/newyear|nye$|^ny(e|d|eve|day)?(20\d\d)?$/, "New Year's"],
   [/july4|4thofjuly|fourthofjuly|independence/, 'Independence Day'],
   [/memorial/,                      'Memorial Day'],
   [/labor/,                         'Labor Day'],
@@ -51230,7 +51844,7 @@ function _holHistOfficialDates(holName, year){
   const clean = s => String(s||'').toLowerCase().replace(/[^a-z]/g,'');
   const want = clean(holName);
   if(!want) return null;
-  const hit = officialUSHolidays(year).find(h => {
+  const hit = officialUSHolidays(year).concat(typeof _fedOtherHolidays === 'function' ? _fedOtherHolidays(year) : []).find(h => {
     const have = clean(h.name);
     return have === want || have.includes(want) || want.includes(have);
   });
@@ -51278,7 +51892,7 @@ async function previewHolHistImport(input){
             const cell = _holHistParseCell(r[ci+1]);
             if(!cell) return;
             mid.push({ rowNo: `${ri+2}·${String(h).trim()}`, rawName: cell.name, holName: hdrHols[ci],
-              yearIn: cell.date ? +cell.date.slice(0,4) : yr,
+              yearIn: cell.date ? (_holNYEnd([cell.date], hdrHols[ci]) != null && _holIsNewYear(hdrHols[ci]) ? _holNYEnd([cell.date], hdrHols[ci]) : +cell.date.slice(0,4)) : yr,
               shiftIn: '', subIn: '', grpIn: '',
               datesIn: cell.date ? [cell.date] : [], annot: cell.annot.filter(a=>a!=='*') });
           });
@@ -51294,7 +51908,7 @@ async function previewHolHistImport(input){
           const rawName = String(get('Physician')||get('Last')||get('Name')||'').trim();
           const holRaw  = String(get('Holiday')||get('Holiday Name')||'').trim();
           if(!rawName && !holRaw) return;                    // blank line
-          mid.push({ rowNo: i+2, rawName, holName: _holHistCanonHoliday(holRaw),
+          mid.push({ rowNo: i+2, rawName, holName: _holHistCanonHoliday(holRaw), holRaw,
             yearIn: parseInt(get('Year'), 10),
             shiftIn: String(get('Shift')||''), subIn: String(get('Subspecialty')||get('Sub')||'').trim(),
             grpIn: String(get('Group')||'').trim(),
@@ -51330,11 +51944,23 @@ async function previewHolHistImport(input){
         }
         entry.year = year;
         if(!dates.length){
-          dates = _holHistOfficialDates(m.holName, year) || [`${year}-01-01`];
+          // A New Year's row without a date (row-per-block sheet): its name and Year say which day it was, read as
+          // they always were. "New Year's Day 2023" (or "New Year's 2023", "NY 2023") is Jan 1, 2023 — the New
+          // Year's of 2022, a different one from Jan 1, 2024 — so it takes the block that holds that day and the
+          // step below files it under 2022 and says so. Only "New Year's Eve 2023" is Dec 31, 2023: the New Year's
+          // of 2023. (The year × holiday grid carries no raw name: there a row's New Year's cell is the one that
+          // ends the row's year, as its dated cells show — "1/1/23" in the 2022 row.)
+          const _nyJan1 = m.holRaw != null && _holIsNewYear(m.holName) && !_holNYNameIsEve(m.holRaw);
+          dates = _holHistOfficialDates(m.holName, _nyJan1 ? year-1 : year) || [`${year}-01-01`];
           if(dates[0] === `${year}-01-01` && !/newyear/.test(norm(m.holName)))
             entry.problems.push('dates unknown — using Jan 1 placeholder');
         }
         entry.dates = [...new Set(dates)].sort();
+        // New Year's belongs to the year that is ending (rs-v140): a row dated Jan 1, 2024 is 2023's.
+        if(_holIsNewYear(m.holName)){
+          const _e = _holNYEnd(entry.dates, m.holName);
+          if(_e != null && _e !== year){ year = _e; entry.year = _e; entry.problems.push(`filed under ${_e}: New Year's belongs to the year that is ending`); }
+        }
         // physician — history often names people who have since left; a
         // weak fuzzy hit must NOT silently credit someone else (Martinez
         // is not Martin), so the bar is higher than the roster importers'.
@@ -51440,10 +52066,22 @@ function previewHolRandom(){
   const grpFilter=document.getElementById('haa-grp')?.value||'all';
   const mode  = document.getElementById('haa-mode')?.value||'weighted';
 
-  const defs=(S.holidayDefs||[]).filter(d=>d.year===year);
+  // New Year's belongs to the year that is ENDING (rs-v140): a year's draw takes the New
+  // Year's of that year's Dec 31. A New Year's still filed the old way — under its January
+  // year, e.g. "New Year's Day" 2027 on Jan 1–3, 2027, which is 2026's — is left out and
+  // named below; Define Holidays → Bring existing holidays in line re-files it.
+  const _nyOff=d=>{ const e=_holNYEnd(d.dates,d.name); return e!=null&&e!==+d.year; };
+  const _nySkipped=(S.holidayDefs||[]).filter(d=>d.year===year&&_nyOff(d));
+  const _nyNote=_nySkipped.length?`<div class="note nw mt8" style="font-size:11px">Left out of this draw: ${_nySkipped.map(d=>`“${escHtml(d.name)}” (${escHtml(_holFmtDates(d.dates,true))})`).join(', ')} ${_nySkipped.length===1?'is':'are'} filed under ${year} but ${_nySkipped.length===1?'is':'are'} the New Year's of ${[...new Set(_nySkipped.map(d=>_holNYEnd(d.dates,d.name)))].join(', ')} — New Year's belongs to the year that is ending. <strong>Define Holidays → Bring existing holidays in line</strong> files ${_nySkipped.length===1?'it':'them'} there.</div>`:'';
+  const _nyAway=(S.holidayDefs||[]).filter(d=>d.year!==year&&_holNYEnd(d.dates,d.name)===year);
+  const _nyNote2=_nyAway.length?`<div class="note nw mt8" style="font-size:11px">Not in this draw either: the New Year's of ${year} is still filed under another year — ${_nyAway.map(d=>`“${escHtml(d.name)}” ${d.year} (${escHtml(_holFmtDates(d.dates,true))})`).join(', ')}. <strong>Define Holidays → Bring existing holidays in line</strong> files ${_nyAway.length===1?'it':'them'} under ${year}.</div>`:'';
+  // The year's own New Year's — Dec 31 of the year + the Jan 1 after it — is not defined at all (the one
+  // filed under this year until now was the year before's): the draw cannot assign it, so it says so.
+  const _nyNote3=!_holNYHeld(year)?`<div class="note nw mt8" style="font-size:11px">No New Year's in this draw: the New Year's of ${year} — Dec 31, ${year} + Jan 1, ${year+1} — is not defined yet. <strong>Define Holidays → Import official holidays</strong> (Year ${year}) adds it; then run this draw again.</div>`:'';
+  const defs=(S.holidayDefs||[]).filter(d=>d.year===year&&!_nyOff(d));
   if(!defs.length){
     document.getElementById('haa-box').innerHTML=
-      `<div class="note nw">No holiday definitions for ${year}. Create them in the <strong>Define Holidays</strong> tab first.</div>`;
+      `<div class="note nw">No holiday definitions for ${year}. Create them in the <strong>Define Holidays</strong> tab first.</div>`+_nyNote+_nyNote2;
     return;
   }
 
@@ -51485,9 +52123,9 @@ function previewHolRandom(){
       const set=new Set();
       (S.holidays||[]).forEach(h=>{
         if(h.physId===pid&&h.group===grp
-           &&String(h.year||String(h.date||'').slice(0,4))===String(year)) set.add(h.name);
+           &&String(_holRowYear(h)||String(h.date||'').slice(0,4))===String(year)) set.add(_holCountName(h.name));
       });
-      preview.forEach(a=>{ if(a.physId===pid&&a.group===grp&&String(a.year)===String(year)) set.add(a.defName); });
+      preview.forEach(a=>{ if(a.physId===pid&&a.group===grp&&String(a.year)===String(year)) set.add(_holCountName(a.defName)); });
       return set.size;
     };
     // Start-year credit (rs-v127). The equal-spread tier counts blocks, so a
@@ -51536,7 +52174,7 @@ function previewHolRandom(){
       const years=new Set();
       (S.holidays||[]).forEach(h=>{
         if(h.physId!==pid||h.group!==grp) return;
-        if(_canonHol(h.name)===want) years.add(String(h.year||String(h.date||'').slice(0,4)));
+        if(_canonHol(h.name)===want) years.add(String(_holRowYear(h)||String(h.date||'').slice(0,4)));
       });
       preview.forEach(a=>{
         if(a.physId!==pid||a.group!==grp) return;
@@ -51568,7 +52206,7 @@ function previewHolRandom(){
         // Check the same physician's other holiday blocks this year (and the
         // preview-pending ones), in the same group.
         const otherBlocks = (S.holidays||[])
-          .filter(h => h.physId === physId && h.year === year && h.group === grp && h.name !== def.name)
+          .filter(h => h.physId === physId && _holRowYear(h) === year && h.group === grp && h.name !== def.name)
           .concat(preview.filter(a => a.physId === physId && a.year === year && a.group === grp && a.defName !== def.name)
                          .map(a => ({ name: a.defName, dates: a.dates || [] })));
         for(const ob of otherBlocks){
@@ -51703,7 +52341,7 @@ function previewHolRandom(){
         <td><span class="tag ${tagCls}">${labelOf(a.group)}</span></td>
         <td class="fs-xs">${slotLbl}</td>
         <td class="fw6">${pnameHtml(a.physId)}</td>
-        <td class="fs-xs">${a.dates.sort().join(', ')}</td>
+        <td class="fs-xs" title="${escHtml([...a.dates].sort().join(', '))}">${escHtml(_holFmtDates(a.dates, true))}</td>
         <td style="${balCls};font-weight:700">${+a.balance>0?'+':''}${a.balance}</td>
         <td style="color:var(--blue-t);font-weight:700">${a.weight}</td>
       </tr>`;
@@ -51713,6 +52351,7 @@ function previewHolRandom(){
   }
   if(gaps.length) html+=`<div class="note nw mt8" >⚠ ${gaps.length} gap(s): ${gaps.join(', ')}</div>`;
   if(!preview.length&&!gaps.length) html='<div class="note ns">All holiday slots are already assigned.</div>';
+  html+=_nyNote+_nyNote2+_nyNote3;
 
   document.getElementById('haa-box').innerHTML=html;
   const wrap=document.getElementById('haa-apply-wrap');
@@ -51785,7 +52424,7 @@ async function applyHolRandom(){
   // Send one email per physician listing all their new holiday assignments
   Object.entries(notifByPhys).forEach(([physId, entries])=>{
     const label = g => g==='DR'?'DR':g==='IR-North'?'IR North':g==='IR-South'?'IR South':g;
-    const lines = entries.map(e=>`  • ${e.name} [${label(e.group)}] — ${e.dates.sort().join(', ')}`).join('\n');
+    const lines = entries.map(e=>`  • ${e.name} [${label(e.group)}] — ${[...e.dates].sort().join(', ')}`).join('\n');
     _notify('holiday',{
       physId: +physId,
       subject: `Holiday call assignment${entries.length>1?'s':''} — ${entries.length} block${entries.length>1?'s':''}`,
@@ -53056,7 +53695,7 @@ function _renderFairnessScoreboard(isAdmin){
   (S.holidays || []).forEach(h => {
     if(!h.date || h.date < yearStart || h.date > yearEnd || holPer[h.physId] == null) return;
     const group = h.group || 'ALL';
-    const key = `${h.physId}|${h.name || h.date}|${h.year || h.date.slice(0,4)}|${group}`;
+    const key = `${h.physId}|${_holCountName(h.name) || h.date}|${h.year || h.date.slice(0,4)}|${group}`;
     if(seenHolidays.has(key)) return;
     seenHolidays.add(key);
     holPer[h.physId]++;

@@ -177,5 +177,5 @@ test('Define Holidays keeps the open holiday\'s dates when another session saves
   expect(r.saved).toEqual(['2027-12-24', '2027-12-25', '2027-12-27']);   // was: only the new date
   expect(r.remoteKept).toBe('remote edit');
   expect(r.thanks).toBe('2027');                               // was: always 2026
-  expect(r.ny).toBe('2029');                                   // the Sat-to-Mon New Year block belongs to the January year
+  expect(r.ny).toBe('2028');                                   // rs-v140: the Sat-to-Mon New Year block belongs to the year that is ENDING (was 2029, the January year)
 });

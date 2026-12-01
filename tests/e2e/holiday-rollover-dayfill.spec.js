@@ -49,6 +49,8 @@ test('Holiday Call: a 2027 holiday assigned with the Year box on 2026 is filed u
   expect(r.box).toBe('2027');                // the box follows the season just used
 });
 
+// rs-v140: the call holidays roll over to the target year's block — the holiday plus its closest weekend — and a
+// New Year's holiday (whatever it is called) becomes the target year's one "New Year's": Dec 31 + the Jan 1 after it.
 test('Year-end rollover: federal holidays take next year\'s official dates and keep their slots', async ({ page }) => {
   const r = await page.evaluate(async () => {
     const wait = ms => new Promise(res => setTimeout(res, ms));
@@ -73,12 +75,15 @@ test('Year-end rollover: federal holidays take next year\'s official dates and k
     const nyd28 = officialUSHolidays(2028).find(h => /new year/i.test(h.name));
     return { planned, got, nydExpect: nyd28.dates.slice().sort(), xmas27: xmas.dates };
   });
-  expect(r.planned).toEqual(['Thanksgiving:add', 'Christmas Day:add', "New Year's Day:add"]);
+  expect(r.planned).toEqual(['Thanksgiving:add', 'Christmas Day:add', "New Year's:add"]);   // rs-v140: "New Year's Day" becomes the year's one "New Year's"
   expect(r.xmas27).toEqual(['2027-12-24', '2027-12-25', '2027-12-26']);
-  expect(r.got['Thanksgiving'].dates).toEqual(['2028-11-23', '2028-11-24']);           // Thu + Fri, not Nov 30
+  // Thu + Fri, not Nov 30 — and (rs-v140) the Thanksgiving weekend: the holiday always goes with its closest weekend;
+  // the Friday this practice had added by hand is kept
+  expect(r.got['Thanksgiving'].dates).toEqual(['2028-11-23', '2028-11-24', '2028-11-25', '2028-11-26']);
   expect(r.got['Christmas Day'].dates).toEqual(['2028-12-23', '2028-12-24', '2028-12-25']); // was Dec 22/30/31
-  expect(r.got["New Year's Day"].dates).toEqual(r.nydExpect);
-  for (const n of ['Thanksgiving', 'Christmas Day', "New Year's Day"]) {
+  expect(r.nydExpect).toEqual(['2028-12-30', '2028-12-31', '2029-01-01']);                 // rs-v140: New Year's of 2028 = Dec 31, 2028 + Jan 1, 2029 + their weekend
+  expect(r.got["New Year's"].dates).toEqual(r.nydExpect);
+  for (const n of ['Thanksgiving', 'Christmas Day', "New Year's"]) {
     expect(r.got[n].drSlots).toBe(2);                                                   // staffing carried over
     expect(r.got[n].ir).toEqual({ North: 1, South: 1 });
   }

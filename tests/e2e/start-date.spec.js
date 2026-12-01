@@ -25,7 +25,9 @@ function buildPractice({ n = 12, starter = null, capBase = 8, needs = { '': { da
   S.cfg = Object.assign({}, S.cfg, { wkndYearCapBase: capBase, wkndSummerCap: 2, holidayBlockGap: 0 });
   const H = (name, dates) => ({ id: 9000 + S.holidayDefs.length, name, year, dates, drSlots: 3, irSlotsByGroup: {} });
   S.holidayDefs = [];
-  [["New Year's Day", [`${year}-01-01`]], ['Memorial Day', [`${year}-05-29`, `${year}-05-30`, `${year}-05-31`]],
+  // rs-v140: Jan 1 of a year is the New Year's of the year BEFORE and is not drawn with this year, so the
+  // early-January holiday of these lotteries is MLK Day (it was "New Year's Day" on Jan 1).
+  [['MLK Jr. Day', [`${year}-01-18`]], ['Memorial Day', [`${year}-05-29`, `${year}-05-30`, `${year}-05-31`]],
    ['Independence Day', [`${year}-07-03`, `${year}-07-04`, `${year}-07-05`]], ['Labor Day', [`${year}-09-04`, `${year}-09-05`, `${year}-09-06`]],
    ['Thanksgiving', [`${year}-11-25`, `${year}-11-26`, `${year}-11-27`, `${year}-11-28`]], ['Christmas', [`${year}-12-24`, `${year}-12-25`, `${year}-12-26`]],
    ["New Year's Eve", [`${year}-12-31`]]].forEach(([nm, ds]) => S.holidayDefs.push(H(nm, ds)));

@@ -86,11 +86,16 @@ test('a holiday call filed on the last day of the year is listed once, in its ho
     const mk = (id, first, last, grp, fte) => ({ id, first, last, role: 'IR', drFte: 0, irFte: fte, irGroup: grp, drSubs: [], irSubs: [], shiftElig: { s1: true, wknd: true },
       irCallBlackouts: [], siteRules: [], tbRules: [], dayConditions: [], callDayRules: [], siteSeqRules: [], allowedSites: [] });
     S.physicians = [mk(1, 'Ann', 'Alpha', 'South', 1), mk(2, 'Bob', 'Beta', 'South', 1)];
-    // 'NY' of 2027 is observed on Thu 2026-12-31: the Holiday tab files it under 2027, the synced IR call is dated 2026.
+    // rs-v140: New Year's belongs to the year that is ENDING. 'NY' on Thu 2026-12-31 is 2026's — also while it is
+    // still filed the old way, under 2027 — and so is the "New Year's Day" weekend that follows it, whose synced IR
+    // weekend call is dated Fri 2027-01-01. (Before: 'NY' 2027 on 2026-12-31 belonged to the 2027 workbook.)
     S.holidayDefs = [{ id: 411, name: 'NY', year: 2027, dates: ['2026-12-31'], irSlotsByGroup: { South: 1 } },
+      { id: 413, name: "New Year's Day", year: 2026, dates: ['2027-01-01', '2027-01-02', '2027-01-03'], irSlotsByGroup: { South: 1 } },
       { id: 412, name: 'Thanksgiving', year: 2027, dates: ['2027-11-25'], irSlotsByGroup: { South: 1 } }];
-    S.irCalls = [{ id: 111, physId: 1, date: '2026-12-31', callType: 'daily', irGroup: 'South', site: '', notes: 'NY (Holiday)' }];
-    S.holidays = [{ id: 311, physId: 1, date: '2026-12-31', name: 'NY', year: 2027, group: 'IR-South' }];
+    S.irCalls = [{ id: 111, physId: 1, date: '2026-12-31', callType: 'daily', irGroup: 'South', site: '', notes: 'NY (Holiday)' },
+      { id: 112, physId: 2, date: '2027-01-01', callType: 'weekend', irGroup: 'South', site: '', notes: "New Year's Day (Holiday)" }];
+    S.holidays = [{ id: 311, physId: 1, date: '2026-12-31', name: 'NY', year: 2027, group: 'IR-South' },
+      { id: 312, physId: 2, date: '2027-01-01', name: "New Year's Day", year: 2026, group: 'IR-South' }];
     S.weekendCalls = []; S.openShifts = []; S.drShifts = []; S.irShifts = []; S.vacations = [];
     _isRestoring = false; if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
     nav('ir-cal', document.querySelector('.snav-item[data-pg="ir-cal"]'));
@@ -103,9 +108,13 @@ test('a holiday call filed on the last day of the year is listed once, in its ho
   };
   const y26 = await book(2026), y27 = await book(2027);
   const ny = x => x['All call'].slice(1).filter(r => r[0] === '2026-12-31');
-  expect(ny(y27).length).toBe(1);                              // listed once, under its holiday year
-  expect(ny(y26).length).toBe(0);                              // was: also in the 2026 workbook
+  expect(ny(y26).length).toBe(1);                              // listed once, under its holiday year: 2026 (rs-v140; it was the 2027 workbook)
+  expect(ny(y27).length).toBe(0);
+  const jan1 = x => x['All call'].slice(1).filter(r => r[0] === '2027-01-01');
+  expect(jan1(y26).length).toBe(1);                            // the weekend call dated Fri 2027-01-01 is 2026's New Year's: listed once, in 2026 …
+  expect(jan1(y27).length).toBe(0);                            // … not in the workbook of its date's year
   const ann = x => (x['Totals by physician'].find(r => /Alpha/.test(r[0])) || []);
-  expect(ann(y26).slice(-1)[0] || '0').toBe('0');
+  expect(ann(y27).slice(-1)[0] || '0').toBe('0');
+  expect(ann(y26).slice(-1)[0]).toBe('1');                     // one IR holiday block, counted in 2026
   expect(y27['Open slots'].slice(1).some(r => r[0] === '2027-11-25' && r[2] === 'IR holiday weekday' && r[3] === 'South')).toBe(true);   // was: missing
 });
