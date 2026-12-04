@@ -10475,15 +10475,17 @@ async function clearIRCalls(mode){
 }
 // The ids, among calls, of holiday-synced IR calls a current holiday assignment stands behind: same
 // physician, and one of their holiday dates is filed on that call's slot (_holIRCallSlot). rs-v141.
+// The slot's group is where the sync files the call (_holIRCallGroup: the pool the assignment names), so a
+// call-FTE holder's call in that pool — and a call-FTE-only holder's (IR FTE 0) — is kept like any other.
 function _holBackedCallIds(calls){
   const want=new Set();
   (S.holidays||[]).forEach(h=>{
     if(!h||!h.physId||!h.date||!(h.group==='IR'||/^IR-/.test(h.group||''))) return;
     if(String(h.notes||'').startsWith('Imported history')) return;
-    const p=S.physicians.find(x=>x.id===h.physId);
-    if(!p||!p.irGroup||!(p.irFte>0)) return;
+    const grp=_holIRCallGroup(S.physicians.find(x=>x.id===h.physId), h.group);
+    if(!grp) return;
     const sl=_holIRCallSlot(h.date);
-    want.add(h.physId+'|'+p.irGroup+'|'+sl.callType+'|'+sl.callDate);
+    want.add(h.physId+'|'+grp+'|'+sl.callType+'|'+sl.callDate);
   });
   return new Set((calls||[]).filter(c=>_isHolidaySyncedCall(c)&&want.has(c.physId+'|'+c.irGroup+'|'+c.callType+'|'+c.date)).map(c=>c.id));
 }
@@ -16146,7 +16148,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v142';
+const _SW_VERSION = 'rs-v143';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18952,7 +18954,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v142';
+const _RS_HTML_BUILD = 'rs-v143';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -48311,7 +48313,12 @@ function previewIRAA(){
   const maxedGaps     = gapMeta.filter(x=>x.maxed&&!(_ownD&&x.kind==='daily')).length;
   const _mbD = _irCallMaxBase('daily'), _mbW = _irCallMaxBase('weekend');
   const _ownSw = _irDailyOwnPool();
-  const _maxLbl = `${_ownSw ? 'weekday: their fair share of their pools\u2019 weekday calls' : isFinite(_mbD) ? _mbD + ' weekday' : 'no weekday maximum'} / ${isFinite(_mbW) ? _mbW + ' weekend' : 'no weekend maximum'} per 1.0 FTE per year`;
+  const _maxLbl = `${isFinite(_mbD) ? _mbD + ' weekday' : 'no weekday maximum'} / ${isFinite(_mbW) ? _mbW + ' weekend' : 'no weekend maximum'} per 1.0 FTE per year`;
+  // The yearly limits, in the words of the "left open at a limit" note. Weekday call within the own pool (Settings
+  // switch): the weekday limit is not a Settings maximum and is not scaled by FTE again — it is their fair share.
+  const _limTxt = _ownSw
+    ? `more than their limit for the year (weekday: their fair share of their pools\u2019 weekday calls by call FTE, rounded up \u2014 Settings: each pool covers its own weekdays; weekend: ${isFinite(_mbW) ? `the Settings maximum, ${_mbW} per 1.0 FTE per year \u00d7 their FTE \u00d7 the part of the year they are on staff` : 'no Settings maximum'})`
+    : `more than the Settings maximum for the year (${_maxLbl}, \u00d7 their FTE \u00d7 the part of the year they are on staff)`;
   // What the yearly maximum would have to be to cover every slot of the year,
   // per group that has slots open at the maximum: the group's regular slots ÷
   // its FTE on staff (start dates counted). Only where that is MORE than the
@@ -48375,15 +48382,15 @@ function previewIRAA(){
       .filter(g => allCells.some(c => ((c.dow >= 1 && c.dow <= 4 && !isHolidayBlackout(c.date)) || (c.dow === 5 && !_irHolidayWeekend(c.date, g)))
         && !S.irCalls.some(ic => ic.irGroup === g && ic.date === c.date && ic.callType === (c.dow === 5 ? 'weekend' : 'daily'))));
     const outNote = _cpOut.length ? `<div class="mt8">${_cpOut.map(escHtml).join(', ')} ${_cpOut.length > 1 ? 'are' : 'is'} not part of this run and still ha${_cpOut.length > 1 ? 've' : 's'} open calls in this period: ${_cpOut.length > 1 ? 'their' : 'its'} members cover here only with the room their Settings maximum leaves after their FTE share of their own pool's open calls this year, which stays free for its own build.</div>` : '';
-    if(cov || rest) html+=`<div class="note ni mb8" style="font-size:11px"><strong>Other pools.</strong> A pool's open calls left after its own members' fair share go to the physicians who list it (physician profile \u2192 \u201cAlso takes IR call for\u201d), most room left under the Settings maximum first; their ranking only decides which pool their spare room goes to first.${cov ? `<div class="mt8">${cov}</div>` : ''}${rest ? `<div class="mt8">${rest}</div>` : ''}${outNote}</div>`;
+    if(cov || rest) html+=`<div class="note ni mb8" style="font-size:11px"><strong>Other pools.</strong> A pool's open ${_ownD ? 'weekend ' : ''}calls left after its own members' fair share go to the physicians who list it (physician profile \u2192 \u201cAlso takes IR call for\u201d), most room left under the Settings maximum first; their ranking only decides which pool their spare room goes to first.${_ownD ? ' Weekday call stays within each pool (Settings: each pool covers its own weekdays).' : ''}${cov ? `<div class="mt8">${cov}</div>` : ''}${rest ? `<div class="mt8">${rest}</div>` : ''}${outNote}</div>`;
     const ml = _cpSum.filter(x => !x.members && (x.openD || x.openW)).map(x => x.listed
       ? `<strong>${escHtml(x.g)}:</strong> no members \u2014 ${[x.openD ? _kn(x.openD, 'daily') : '', x.openW ? _kn(x.openW, 'weekend') : ''].filter(Boolean).join(' + ')} uncovered (${['daily', 'weekend'].filter(k => x[k === 'weekend' ? 'openW' : 'openD']).map(k => `${k === 'weekend' ? 'weekend' : 'weekday'}: ${_whyL(x, k)}`).join('; ')}).`
       : `<strong>${escHtml(x.g)}:</strong> no members and nobody lists it \u2014 ${[x.openD ? _kn(x.openD, 'daily') : '', x.openW ? _kn(x.openW, 'weekend') : ''].filter(Boolean).join(' + ')} uncovered.`).join('<br>');
-    if(ml) html+=`<div class="note nw mb8" style="font-size:11px">${ml} <span class="txt3">A pool with no members is covered only by physicians who list it in their profile.</span></div>`;
+    if(ml) html+=`<div class="note nw mb8" style="font-size:11px">${ml} <span class="txt3">${_ownD ? 'A pool with no members gets weekend call only from physicians who list it in their profile; its weekday call stays open while each pool covers its own weekdays (Settings).' : 'A pool with no members is covered only by physicians who list it in their profile.'}</span></div>`;
   }
 
   if(limitedGaps>0)
-    html+=`<div class="note nw mb8" >&#9888; <strong>${limitedGaps} slot(s) were left open rather than assign anyone past a limit.</strong> Nobody is given more than their fair share of the period or more than the Settings maximum for the year (${_maxLbl}, \u00d7 their FTE \u00d7 the part of the year they are on staff). Holiday call is counted on the Holiday tab and is not part of either limit.${_maxedNote}${_ownNote} The open dates are listed at the bottom.</div>`;
+    html+=`<div class="note nw mb8" >&#9888; <strong>${limitedGaps} slot(s) were left open rather than assign anyone past a limit.</strong> Nobody is given more than their fair share of the period or ${_limTxt}. Holiday call is counted on the Holiday tab and is not part of either limit.${_maxedNote}${_ownNote} The open dates are listed at the bottom.</div>`;
   if(_rotOpen.length)
     html+=`<div class="note nw mb8" >&#9888; <strong>Conference rotation not assigned for part of this period.</strong> ${_rotOpen.map(r=>`\u201c${escHtml(r.name)}\u201d has no rotation assignment on ${r.n} date(s) from ${escHtml(r.first)}, so on those days every participant (${escHtml(r.who.join(', '))}) is treated as attending and is not given call.`).join(' ')} Generate the rotation first (Tumor Boards / Clinics) if only the assigned physician should be held back.</div>`;
   if(relaxedFills>0)
@@ -48454,13 +48461,22 @@ function previewIRAA(){
     S.irCalls.forEach(c=>{ if(c.physId===p.id&&c.callType===kind&&_irIsCoverCall(c,p,_cpPools)&&c.date>=periodStart&&c.date<=periodEnd&&String(c.date).slice(0,4)===planYear&&!_isHolidaySyncedCall(c)) m[c.irGroup]=(m[c.irGroup]||0)+1; });
     list.forEach(a=>{ if(a.physId===p.id&&(_rowsP.has(p.id)?!_callFteInGroup(p,a.irGroup,a.date):a.irGroup!==own)) m[a.irGroup]=(m[a.irGroup]||0)+1; });
     return m; };
+  // Weekday call within the own pool (Settings switch): the weekday fair share shown is the share the weekday
+  // limit is made of (_irOwnPoolShares) — each of their pools' weekday calls of this period, split day by day
+  // among those with call FTE there that day, summed over their pools — so for a whole-year build it rounds up
+  // to the limit beside it. The stage-1 split weighs the whole period at once, which put a start-date
+  // physician a little above their limit (17.2 shown, limit 17).
+  const _ownShE=_ownSw?_irOwnPoolShares(planYear, periodEnd<`${planYear}-12-31`?periodEnd:''):null;
+  const _ownShS=(_ownSw&&periodStart>`${planYear}-01-01`)?_irOwnPoolShares(planYear, addDays(periodStart,-1)):null;
+  const _ownShare=p=>((_ownShE[p.id]||{}).total||0)-(_ownShS?((_ownShS[p.id]||{}).total||0):0);
   irPs.filter(p=>grpFilter==='both'||p.irGroup===grpFilter||(_s1c[grpFilter]&&_s1c[grpFilter].gPhys.includes(p))||_cpVols.some(v=>v.p===p)).forEach(p=>{
     const L=lim[p.id]; if(!L||!L.D||!L.W) return;
     const row=(K,cnt,list,kind)=>{
       const tot=cnt[p.id]||0, yr=K.before+K.after+tot;                 // period total / calendar-year total (every pool), this run included
       const oth=_cpOther(p,kind,list), on=Object.values(oth).reduce((a,b)=>a+b,0), prim=tot-on, cov=!!K.coverOnly;
-      const shown=cov?0:Math.max(K.base,K.share);                       // the FTE share, or the larger re-split share
-      return { n:list.filter(a=>a.physId===p.id).length, tot, prim, oth, on, cov, yr, shown, up:!cov&&K.share>K.base+0.05,
+      const own=_ownSw&&kind!=='weekend'&&!cov;                         // the own-pool weekday share (above)
+      const shown=cov?0:own?_ownShare(p):Math.max(K.base,K.share);      // the FTE share, or the larger re-split share
+      return { n:list.filter(a=>a.physId===p.id).length, tot, prim, oth, on, cov, own, yr, shown, up:!cov&&!own&&K.share>K.base+0.05,
                pct:shown>0?Math.round(prim/shown*100):0, over:!cov&&prim>K.cap, K };
     };
     tally.push({p, d:row(L.D,cntD,dailyPrev,'daily'), w:row(L.W,cntW,wkndPrev,'weekend')});
@@ -48469,7 +48485,7 @@ function previewIRAA(){
   if(tally.length){
     const anyUp=tally.some(t=>t.d.up||t.w.up);
     html+=`<div class="card" style="margin-top:10px"><div class="card-title" style="font-size:12px">FTE Distribution — ${label}
-      <span style="font-size:10px;font-weight:400;color:var(--txt3);margin-left:6px">Fair share = this period's calls split by IR FTE (× the part of it each physician is on staff); vacation does not change it.${anyUp?' ↑ = includes calls a colleague cannot take (at their maximum, or away).':''} Max = Settings → FTE Caps for ${planYear} × ${_rowsP.size?'call FTE (summed over their call groups)':'FTE'} × part of the year on staff${_ownSw?`; weekday max = their fair share of their pools\u2019 ${planYear} weekday calls, rounded up (Settings: each pool covers its own weekdays)`:''}. Both are hard limits.</span>
+      <span style="font-size:10px;font-weight:400;color:var(--txt3);margin-left:6px">Fair share = this period's calls split by IR FTE (× the part of it each physician is on staff); vacation does not change it.${anyUp?' ↑ = includes calls a colleague cannot take (at their maximum, or away).':''} Max = Settings → FTE Caps for ${planYear} × ${_rowsP.size?'call FTE (summed over their call groups)':'FTE'} × part of the year on staff${_ownSw?`; weekday fair share = each of their pools\u2019 weekday calls split day by day by call FTE among those with call FTE there that day, summed over their pools; weekday max = that share of ${planYear}, rounded up (Settings: each pool covers its own weekdays)`:''}. Both are hard limits.</span>
     </div>
       <table class="fs-xs"><thead><tr><th>Physician</th><th>FTE</th>
         <th>Daily +new</th><th>${_cpAnyOther?'Daily own pool':'Daily total'}</th>${_cpAnyOther?'<th title="Weekday calls in other pools this period (cover)">Other pools</th>':''}<th title="Fair share of this period">Fair share</th><th title="Calls in ${planYear} / Settings maximum for ${planYear}">${planYear} / max</th><th>Daily %</th>
@@ -48484,7 +48500,7 @@ function previewIRAA(){
       return `<td style="text-align:center;color:var(--teal-t)">+${r.n}</td>
         <td class="tac">${r.prim}</td>
         ${_cpAnyOther?`<td class="tac"${oth?` title="${oth}"`:''}>${r.on?`+${r.on} <span class="txt3">(${oth})</span>`:'\u2014'}</td>`:''}
-        <td class="tac txt3"${r.up?` title="FTE share ${K.base.toFixed(1)}; the rest is what colleagues cannot take"`:''}>${r.cov?'<span title="Takes call only in pools they list">\u2014</span>':r.shown.toFixed(1)}${r.up?' ↑':''}</td>
+        <td class="tac txt3"${r.up?` title="FTE share ${K.base.toFixed(1)}; the rest is what colleagues cannot take"`:r.own?' title="Their share of their pools\u2019 weekday calls this period, day by day by call FTE"':''}>${r.cov?'<span title="Takes call only in pools they list">\u2014</span>':r.shown.toFixed(1)}${r.up?' ↑':''}</td>
         <td class="tac txt3">${mx}</td>
         <td style="text-align:center;font-weight:700;${cls}">${r.cov?'\u2014':r.pct+'%'}</td>`;
     };
@@ -50260,10 +50276,16 @@ function previewIRRebalance(){
   // Call pools (rs-v136): what stage 2 covered, and pools with no members.
   {
     const cov=Object.entries(_irrCov.byPool).map(([g,b])=>`<strong>${escHtml(g)}:</strong> ${[b.weekend?`${b.weekend} weekend`:'',b.daily?`${b.daily} weekday`:''].filter(Boolean).join(' + ')} call${b.weekend+b.daily===1?'':'s'} covered from other pools`);
+    // Why a listed pool's calls are still open. Weekday call within the own pool (Settings switch): its weekday
+    // calls are open because weekday call stays inside each pool — no maximum is involved, so raising one does
+    // nothing; only its weekend calls go to the physicians who list it.
+    const _mlWk='everyone who lists it is at their maximum, keeping the rest for their own pool, or not free';
+    const _mlD='weekday call stays within each pool (Settings: each pool covers its own weekdays) and nobody has call FTE in it';
+    const _mlWhy=o=>!(_irrOwnD&&o.daily) ? _mlWk : o.weekend ? `weekday: ${_mlD}; weekend: ${_mlWk}` : _mlD;
     const ml=Object.entries(_irrCov.memberless).filter(([g,o])=>o.daily||o.weekend).map(([g,o])=>o.listed
-      ? `<strong>${escHtml(g)}:</strong> no members \u2014 ${[o.daily?`${o.daily} weekday`:'',o.weekend?`${o.weekend} weekend`:''].filter(Boolean).join(' + ')} call${o.daily+o.weekend===1?'':'s'} still open (everyone who lists it is at their maximum, keeping the rest for their own pool, or not free)`
+      ? `<strong>${escHtml(g)}:</strong> no members \u2014 ${[o.daily?`${o.daily} weekday`:'',o.weekend?`${o.weekend} weekend`:''].filter(Boolean).join(' + ')} call${o.daily+o.weekend===1?'':'s'} still open (${_mlWhy(o)})`
       : `<strong>${escHtml(g)}:</strong> no members and nobody lists it \u2014 ${[o.daily?`${o.daily} weekday`:'',o.weekend?`${o.weekend} weekend`:''].filter(Boolean).join(' + ')} call${o.daily+o.weekend===1?'':'s'} open`);
-    if(cov.length) html+=`<div class="note ni mb12" style="font-size:11px"><strong>Other pools.</strong> Open calls a pool's own members cannot take go to the physicians who list it, most room left under the Settings maximum first (their own pool's open calls later in the year keep their share of it).<br>${cov.join('<br>')}</div>`;
+    if(cov.length) html+=`<div class="note ni mb12" style="font-size:11px"><strong>Other pools.</strong> Open ${_irrOwnD?'weekend ':''}calls a pool's own members cannot take go to the physicians who list it, most room left under the Settings maximum first (their own pool's open calls later in the year keep their share of it).${_irrOwnD?' Weekday call stays within each pool (Settings).':''}<br>${cov.join('<br>')}</div>`;
     if(ml.length) html+=`<div class="note nw mb12" style="font-size:11px">${ml.join('<br>')}</div>`;
   }
 
@@ -50954,8 +50976,13 @@ function renderUnfilled(){
   // it — one line per pool instead of a row per date (the CSV keeps every row).
   const _ufNobody = ((typeof getIRGroups === 'function') ? getIRGroups() : []).filter(g => !(S.physicians||[]).some(p => _irCallPhys(p) && (_callGroupsIn(p, '', '').includes(g) || _physCallPools(p).includes(g))));
   const _ufColl = {};
+  // Weekday call within the own pool (Settings switch): a pool nobody has call FTE in gets no weekday call at all
+  // (those who list it cover its weekends only), so its weekday rows are one line as well, with that reason.
+  const _ufNoMem = _irDailyOwnPool() ? ((typeof getIRGroups === 'function') ? getIRGroups() : []).filter(g => !_ufNobody.includes(g) && !(S.physicians||[]).some(p => _irCallPhys(p) && _callGroupsIn(p, '', '').includes(g))) : [];
+  const _ufCollD = {};
   const _ufRows = gaps.filter(x => {
     if((x.cat === 'ircall' || x.cat === 'irwknd') && _ufNobody.includes(x.group)){ const o = _ufColl[x.group] = _ufColl[x.group] || { d: 0, w: 0 }; o[x.cat === 'ircall' ? 'd' : 'w']++; return false; }
+    if(x.cat === 'ircall' && _ufNoMem.includes(x.group)){ _ufCollD[x.group] = (_ufCollD[x.group] || 0) + 1; return false; }
     return true;
   });
   // Summary header — total + per-category breakdown.
@@ -50975,6 +51002,9 @@ function renderUnfilled(){
   }
   if(sumEl && Object.keys(_ufColl).length){
     sumEl.innerHTML += `<div class="note nw mb8" style="font-size:12px">${Object.entries(_ufColl).map(([g, o]) => `<strong>${escHtml(g)}:</strong> no members and nobody lists it \u2014 ${[o.d ? `${o.d} weekday` : '', o.w ? `${o.w} weekend` : ''].filter(Boolean).join(' + ')} call${o.d + o.w === 1 ? '' : 's'} uncovered`).join('<br>')} <span style="color:var(--rs-ink-3)">(not listed by date below \u2014 a physician who also takes call for this group lists it in their profile under \u201cAlso takes IR call for\u201d).</span></div>`;
+  }
+  if(sumEl && Object.keys(_ufCollD).length){
+    sumEl.innerHTML += `<div class="note nw mb8" style="font-size:12px">${Object.entries(_ufCollD).map(([g, n]) => `<strong>${escHtml(g)}:</strong> no members \u2014 ${n} weekday call${n === 1 ? '' : 's'} open`).join('<br>')} <span style="color:var(--rs-ink-3)">(not listed by date below \u2014 weekday call stays within each pool (Settings: each pool covers its own weekdays) and nobody has call FTE in ${Object.keys(_ufCollD).length === 1 ? 'it' : 'them'}; physicians who list ${Object.keys(_ufCollD).length === 1 ? 'it' : 'them'} take weekend call only).</span></div>`;
   }
   // Per-gap table.
   const listEl = document.getElementById('uf-list');
@@ -51317,14 +51347,16 @@ function _holidayReasonFor(date){
 
 /* ─── HOLIDAY ↔ IR CALL SYNC ─── */
 // The IR call group a holiday assignment of pool `holGroup` ('IR-<group>', or the old 'IR') is filed in, for
-// physician p; null = none (not an IR call physician, or no group). Call FTE by group (p.irCallFte): the
-// holiday draw follows call FTE in a group, so a physician with rows holds pool IR-<g>'s holiday in g — the
-// slot it belongs to — and a call-FTE-only physician (IR FTE 0, rows) holds it too. Without rows: their IR
-// group, exactly as before rows existed.
+// physician p; null = none (not an IR call physician, or no group). Pool IR-<g>'s holiday is g's call — the
+// slot it belongs to — whenever g is a current group: the holiday draw follows call FTE in a group (rows), and
+// a call-FTE-only physician (IR FTE 0, rows) holds it too. It does NOT depend on the rows the physician has
+// TODAY: filed in the IR group once rows were removed (or the IR group changed), it took that group's slot,
+// deleting its own holiday holder's call ("holiday physician takes priority"), and left the old call behind.
+// The legacy pool 'IR' (no group in it) and a pool whose group was removed: their IR group, as before.
 function _holIRCallGroup(p, holGroup){
   if(!p || !_irCallPhys(p)) return null;
   const m = /^IR-(.+)$/.exec(holGroup || '');
-  if(m && _cfteRowsOf(p) && _cfteLive().has(m[1])) return m[1];
+  if(m && _cfteLive().has(m[1])) return m[1];
   return p.irGroup || null;
 }
 // When an IR physician is assigned holiday call, mirror it into S.irCalls

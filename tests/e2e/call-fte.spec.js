@@ -840,6 +840,162 @@ test('FTE Monitor: the call FTE line shows only when the rows make it differ fro
   expect(r.differs).toMatch(/^1<div[^>]*>call 1\.00<\/div>$/);
 });
 
+// ── (o) Holiday call of call-FTE pool holders: Reset All, and rows taken away ────────────────────────────
+// Novak (North) has rows North 0.5 + South 0.5 and holds IR-South Thanksgiving; Snyder (South) is call-FTE only
+// (IR FTE 0, rows South 1) and holds IR-South Christmas; Nash and Noble hold the North ones. The holiday draw's
+// IR-South pool includes both (asserted), so the draw itself can hand them these holidays. Runs in the page.
+function holidayRowsSetup() {
+  window.confirm = () => true; window.alert = () => {}; window._rsConfirm = async () => true;
+  const nv = _physById(26388), sn = _physById(106405);
+  nv.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'South', fte: 0.5, from: '', to: '' }];
+  sn.irFte = 0; sn.irCallFte = [{ group: 'South', fte: 1, from: '', to: '' }];
+  S.holidays.push({ id: 81001, name: 'Thanksgiving', year: 2027, date: '2027-11-25', physId: 26389, group: 'IR-North', notes: 'Auto-lottery (weighted)' });
+  S.holidays.push({ id: 81002, name: 'Thanksgiving', year: 2027, date: '2027-11-25', physId: 26388, group: 'IR-South', notes: 'Auto-lottery (weighted)' });
+  S.holidays.push({ id: 81003, name: 'Christmas', year: 2027, date: '2027-12-24', physId: 106405, group: 'IR-South', notes: 'Auto-lottery (weighted)' });
+  S.holidays.push({ id: 81004, name: 'Christmas', year: 2027, date: '2027-12-24', physId: 26391, group: 'IR-North', notes: 'Auto-lottery (weighted)' });
+  S.irCalls.push({ id: 88001, physId: 26389, date: '2027-03-17', callType: 'daily', irGroup: 'North', site: '', notes: '' });   // a regular call
+  _resyncAllHolidaysCore();
+  return _holPoolPhysicians('IR-South', 2027).map(p => p.id);
+}
+FN.holRows = holidayRowsSetup.toString();
+const HOL_SYNCED = ['106405|South|weekend|2027-12-24', '26388|South|daily|2027-11-25', '26389|North|daily|2027-11-25', '26391|North|weekend|2027-12-24'];
+
+test('Reset All keeps the holiday calls of call-FTE pool holders: rows outside the IR group, and IR FTE 0', async ({ page }) => {
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), setup = new Function('return ' + FN.holRows)();
+    const hc = () => S.irCalls.filter(_isHolidaySyncedCall).map(c => [c.physId, c.irGroup, c.callType, c.date].join('|')).sort();
+    b({});
+    const inPool = setup();
+    const before = hc(), backed = _holBackedCallIds(S.irCalls).size;
+    await clearIRCalls('all');
+    return { inPool, before, backed, after: hc(), regularLeft: S.irCalls.filter(c => c.id === 88001).length };
+  }, FN);
+  expect(r.inPool).toEqual(expect.arrayContaining([26388, 106405]));
+  expect(r.before).toEqual(HOL_SYNCED);
+  expect(r.backed).toBe(4);                                                // every synced holiday call has its assignment behind it
+  expect(r.regularLeft).toBe(0);                                           // the regular call goes
+  expect(r.after).toEqual(HOL_SYNCED);                                     // the holiday calls stay
+});
+
+test('a holiday call stays in the pool its holiday names when the holder\'s call-FTE rows are removed or their IR group changes; nobody else\'s holiday call is touched', async ({ page }) => {
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), setup = new Function('return ' + FN.holRows)();
+    const hc = () => S.irCalls.filter(_isHolidaySyncedCall).map(c => [c.physId, c.irGroup, c.callType, c.date].join('|')).sort();
+    const load = () => { const s0 = JSON.stringify([S.irCalls, S.irShifts]), d0 = _dirtySeq; _resyncAllHolidaysCore(); return JSON.stringify([S.irCalls, S.irShifts]) === s0 && _dirtySeq === d0; };
+    b({});
+    setup();
+    const before = hc();
+    delete _physById(26388).irCallFte;               // profile: Novak's call FTE rows removed (= IR FTE 1.0 in North)
+    const quiet1 = load();                           // what the next load / update from another device runs
+    const after1 = hc();
+    _physById(26389).irGroup = 'South';              // Nash (no rows, IR-North Thanksgiving) moves to South
+    const quiet2 = load();
+    const after2 = hc();
+    await clearIRCalls('all');
+    return { before, quiet1, after1, quiet2, after2, afterReset: hc(),
+      novak1125: S.irCalls.filter(c => c.physId === 26388 && c.date === '2027-11-25').map(c => c.irGroup) };
+  }, FN);
+  expect(r.before).toEqual(HOL_SYNCED);
+  expect(r.after1).toEqual(HOL_SYNCED);              // Novak's stays in South; Nash keeps North's
+  expect(r.quiet1).toBe(true);
+  expect(r.after2).toEqual(HOL_SYNCED);              // Nash's stays in North; Novak keeps South's
+  expect(r.quiet2).toBe(true);
+  expect(r.afterReset).toEqual(HOL_SYNCED);
+  expect(r.novak1125).toEqual(['South']);            // on call once on Thanksgiving
+});
+
+// ── (p) Switch on: the FTE Distribution's weekday fair share is the share the weekday limit is made of ────────
+test('switch on: the weekday fair share shown for each physician rounds up to the weekday limit shown, a start-date physician included', async ({ page }) => {
+  test.setTimeout(240_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({});
+    delete S.cfg.irDailyOwnPool;                     // as live: the key is absent (= on)
+    const table = () => {
+      const t = [...document.querySelectorAll('#ira-box table')].find(x => /Daily \+new/.test(x.textContent));
+      const th = [...t.querySelectorAll('thead th')].map(x => x.textContent.trim());
+      const iS = th.indexOf('Fair share'), iM = th.findIndex(x => / \/ max$/.test(x));
+      return [...t.querySelectorAll('tbody tr')].map(tr => { const td = [...tr.children].map(x => x.textContent.trim()); return { last: td[0], shown: td[iS], max: td[iM] }; });
+    };
+    const rowsOf = (sh) => table().map(x => { const p = S.physicians.find(q => q.last === x.last); return Object.assign(x, { id: p.id, own: (sh[p.id] || {}).total || 0, lim: _irOwnPoolLimit(p, 2027) }); });
+    await pv('year', 'both');
+    const year = rowsOf(_irOwnPoolShares(2027));
+    await pv('H1', 'both');
+    const h1 = rowsOf(_irOwnPoolShares(2027, '2027-06-30'));
+    return { year, h1 };
+  }, FN);
+  expect(r.year.length).toBe(17);
+  for (const x of r.year) {
+    expect(x.shown, x.last).toBe(x.own.toFixed(1));                         // the own-pool share of the year …
+    expect(+x.max.split(' / ')[1], x.last).toBe(Math.ceil(x.own - 1e-9));   // … rounded up is the limit shown
+    expect(+x.max.split(' / ')[1], x.last).toBe(x.lim);
+  }
+  const starr = r.year.find(x => x.id === 103840);
+  expect(starr.shown).toBe('16.5');
+  expect(starr.max).toBe('17 / 17');
+  for (const x of r.h1) expect(x.shown, x.last).toBe(x.own.toFixed(1));      // a half-year build: the share of January–June
+});
+
+// ── (q) Switch on: the notes say weekday call stays within each pool ─────────────────────────────────────
+test('switch on: Rebalance says a memberless pool\'s weekdays are open because weekday call stays within each pool', async ({ page }) => {
+  test.setTimeout(240_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)(), rb = new Function('return ' + FN.rebal)();
+    window.confirm = () => true; window.alert = () => {}; window._rsConfirm = async () => true;
+    b({});
+    delete S.cfg.irDailyOwnPool;
+    await pv('year', 'both'); await ap();
+    rb('H2', 'both');
+    const t = (document.getElementById('irr-preview') || {}).innerText || '';
+    return { west: t.split('\n').find(l => l.startsWith('Western: no members')) || '', other: t.split('\n').find(l => l.startsWith('Other pools.')) || '' };
+  }, FN);
+  expect(r.west).toMatch(/^Western: no members — \d+ weekday \+ \d+ weekend calls still open \(weekday: weekday call stays within each pool \(Settings: each pool covers its own weekdays\) and nobody has call FTE in it; weekend: everyone who lists it is at their maximum/);
+  if (r.other) expect(r.other).toMatch(/^Other pools\. Open weekend calls .* Weekday call stays within each pool \(Settings\)\./);
+});
+
+test('switch on: the Auto-Assign preview describes the own-pool weekday rule — memberless pools, the yearly limits, other pools — and Unfilled Slots sums up a memberless pool\'s weekdays', async ({ page }) => {
+  test.setTimeout(240_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)();
+    b({});
+    delete S.cfg.irDailyOwnPool;
+    const box = () => document.getElementById('ira-box').innerText;
+    await pv('year', 'both');
+    const on = box();
+    await ap();
+    document.getElementById('uf-mo').value = '2027-03'; document.getElementById('uf-range').value = '3'; document.getElementById('uf-cat').value = 'all';
+    nav('unfilled', document.querySelector('.snav-item[data-pg="unfilled"]')); renderUnfilled();
+    const uf = { summary: document.getElementById('uf-summary').innerText, westRows: [...document.querySelectorAll('#uf-list tbody tr')].filter(tr => { const td = [...tr.children].map(x => x.textContent.trim()); return td[5] === 'Western' && /^IR call\b/.test(td[2]); }).length,
+      westWknd: [...document.querySelectorAll('#uf-list tbody tr')].filter(tr => { const td = [...tr.children].map(x => x.textContent.trim()); return td[5] === 'Western' && /^IR wknd\b/.test(td[2]); }).length,
+      westWkndScan: _UF_LAST_SCAN.filter(x => x.group === 'Western' && x.cat === 'irwknd').length,
+      westDaily: _UF_LAST_SCAN.filter(x => x.group === 'Western' && x.cat === 'ircall').length };
+    S.irCalls = [];
+    S.cfg.irDailyOwnPool = false;
+    await pv('year', 'both');
+    return { on, off: box(), uf };
+  }, FN);
+  const line = (t, h) => t.split('\n').find(l => l.startsWith(h)) || '';
+  expect(r.on).toContain('weekday call stays within each pool (Settings)');
+  // (a) the memberless pool
+  expect(line(r.on, 'Western: no members')).toContain('A pool with no members gets weekend call only from physicians who list it in their profile; its weekday call stays open while each pool covers its own weekdays (Settings).');
+  expect(r.on).not.toContain('A pool with no members is covered only by physicians who list it in their profile.');
+  // (b) the yearly limits, when a slot was left open at a limit
+  expect(r.on).toMatch(/left open rather than assign anyone past a limit/);
+  expect(r.on).toContain('or more than their limit for the year (weekday: their fair share of their pools’ weekday calls by call FTE, rounded up — Settings: each pool covers its own weekdays; weekend: the Settings maximum, 7 per 1.0 FTE per year × their FTE × the part of the year they are on staff).');
+  expect(r.on).not.toMatch(/weekday calls \/ \d+ weekend per 1\.0 FTE per year/);
+  // (c) other pools: weekend only
+  expect(line(r.on, 'Other pools.')).toMatch(/^Other pools\. A pool's open weekend calls left after .*first\. Weekday call stays within each pool \(Settings: each pool covers its own weekdays\)\./);
+  // Unfilled Slots: one line for Western's weekdays, none listed by date (the scan, and so the CSV, keeps them all)
+  expect(r.uf.westDaily).toBeGreaterThan(40);
+  expect(r.uf.summary).toContain(`Western: no members — ${r.uf.westDaily} weekday calls open (not listed by date below — weekday call stays within each pool (Settings: each pool covers its own weekdays) and nobody has call FTE in it; physicians who list it take weekend call only).`);
+  expect(r.uf.westRows).toBe(0);
+  expect(r.uf.westWknd).toBe(r.uf.westWkndScan);     // its open weekends are still listed by date: someone who lists it can take them
+  // switch off: the sentences are what they were
+  expect(r.off).toContain('A pool with no members is covered only by physicians who list it in their profile.');
+  expect(line(r.off, 'Other pools.')).toMatch(/^Other pools\. A pool's open calls left after its own members' fair share go to the physicians who list it .* goes to first\.$/);
+  if (/left open rather than assign anyone past a limit/.test(r.off)) expect(r.off).toContain('or more than the Settings maximum for the year (30 weekday / 7 weekend per 1.0 FTE per year, × their FTE × the part of the year they are on staff).');
+});
+
 // rs-v141's numbers for the live-shaped practice (the same probe run in a clean rs-v141 worktree).
 const REF_V141 = {
   year: {"n":491,"planHash":"f2527bde","gaps":5,"gapHash":"778ff1e9","limHash":"2ef5fdab","pools":[{"group":"North","members":7,"covered":{"daily":9,"weekend":1},"open":{"daily":4,"weekend":1},"why":{"weekend":{"maxed":1},"daily":{"maxed":4}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":1,"weekend":1},"open":{"daily":200,"weekend":52},"why":{"weekend":{"maxed":52},"daily":{"maxed":200}},"listed":true}],"openOf":{"North":{"daily":4,"weekend":1},"South":{"daily":0,"weekend":0},"Western":{"daily":200,"weekend":52}}},
