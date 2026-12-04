@@ -1,4 +1,6 @@
 // IR call limits (rs-v128).
+// (These practices run with the Settings switch "weekday call within the own pool" OFF —
+// cfg.irDailyOwnPool: false — as they test the weekday maximum and weekday cover; call-fte.spec.js covers the switch.)
 //
 // The IR call builders must never assign a physician past
 //   • the Settings maximum for the year (per-1.0-FTE maximum × IR FTE × the
@@ -27,7 +29,7 @@ function buildGroup({ maxD = 31, maxW = 8, start = '2027-05-01' } = {}) {
     mk(5, 'Full2', 1), mk(6, 'Full3', 1), mk(7, 'Full4', 1)];
   S.irCalls = []; S.vacations = []; S.holidays = []; S.holidayDefs = []; S.irShifts = []; S.drShifts = []; S.weekendCalls = []; S.natLangRules = [];
   S.tumorBoards = []; S.clinics = [];
-  S.cfg = Object.assign({}, S.cfg, { irDailyMaxYr: maxD, irWkndMaxYr: maxW, irDailyMax: maxD, irWkndMax: maxW, irMax: maxD });
+  S.cfg = Object.assign({}, S.cfg, { irDailyOwnPool: false, irDailyMaxYr: maxD, irWkndMaxYr: maxW, irDailyMax: maxD, irWkndMax: maxW, irMax: maxD });
   _isRestoring = false;
   if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
 }
@@ -267,7 +269,7 @@ test('what a colleague cannot take is split among the others — never past the 
 
 test('Settings: yearly maximums above 31, blank means none, and the DR weekend field is the yearly cap', async ({ page }) => {
   const r = await page.evaluate(() => {
-    S.cfg = Object.assign({}, S.cfg, { wkMax: 4, wkndYearCapBase: 7.5, irDailyMaxYr: 31, irWkndMaxYr: 8, irDailyMax: 31, irWkndMax: 8, irMax: 31 });
+    S.cfg = Object.assign({}, S.cfg, { irDailyOwnPool: false, wkMax: 4, wkndYearCapBase: 7.5, irDailyMaxYr: 31, irWkndMaxYr: 8, irDailyMax: 31, irWkndMax: 8, irMax: 31 });
     nav('settings', document.querySelector('.snav-item[data-pg="settings"]'));
     const val = id => document.getElementById(id).value;
     const shown = { wk: val('cfg-wk'), d: val('cfg-ir-daily'), w: val('cfg-ir-wknd') };

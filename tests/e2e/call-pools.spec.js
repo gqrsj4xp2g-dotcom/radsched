@@ -1,4 +1,6 @@
 // IR call pools (rs-v136).
+// (These practices run with the Settings switch "weekday call within the own pool" OFF —
+// cfg.irDailyOwnPool: false — as they test the weekday maximum and weekday cover; call-fte.spec.js covers the switch.)
 //
 // IR call is assigned in a physician's primary group (p.irGroup) first. A pool's
 // calls left open once its own members hold their fair share (or are at the
@@ -30,7 +32,7 @@ function buildPractice({ maxD = 45, maxW = 52, groups, sites, phys }) {
   S.natLangRules = []; S.tumorBoards = []; S.clinics = []; S.openShifts = [];
   S.irShiftSlots = {}; S.irShiftSlotLabels = {}; S.irSlots = {};
   S.nextId = 5000;
-  S.cfg = Object.assign({}, S.cfg, { irDailyMaxYr: maxD, irWkndMaxYr: maxW, irDailyMax: maxD, irWkndMax: maxW, irMax: maxD });
+  S.cfg = Object.assign({}, S.cfg, { irDailyOwnPool: false, irDailyMaxYr: maxD, irWkndMaxYr: maxW, irDailyMax: maxD, irWkndMax: maxW, irMax: maxD });
   _isRestoring = false;
   if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
   if (typeof _repopulateIRGroupSelects === 'function') _repopulateIRGroupSelects();

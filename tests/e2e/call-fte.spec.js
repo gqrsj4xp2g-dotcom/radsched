@@ -1,0 +1,870 @@
+// Call FTE by call group and dates (p.irCallFte), and weekday call within the own pool (cfg.irDailyOwnPool).
+//
+// A physician's IR FTE (p.irFte) is their DAILY-WORK FTE in their IR group (procedure shifts). Their CALL FTE
+// may be set separately, by call group and date range: p.irCallFte = [{group, fte, from, to}] ('' = open).
+// No rows = the call FTE is the IR FTE in the primary group, exactly as before. With rows, the rows are the
+// whole call FTE: each group's fair share is split by call FTE (date-weighted), the Settings yearly maximum is
+// ONE total scaled by the sum of their call FTE over the year, and a group's stage-1 members are whoever has
+// call FTE there on the date.
+//
+// The Settings switch "Weekday call: each pool covers its own weekdays, shared by call FTE"
+// (cfg.irDailyOwnPool, absent = on): weekday call is assigned only within the pools where the physician has
+// call FTE that date, and each physician's weekday limit for the year is their fair share of their pools'
+// weekday slots, rounded up — instead of the Settings weekday maximum. Weekend call is unchanged.
+//
+// Synthetic practices only. The "live-shaped" practice copies the shape of the practice's roster on
+// 2026-12-03 (ids, FTEs, start dates, primary sites, call-pool lists); names are made up.
+const { test, expect } = require('@playwright/test');
+const { openApp, launchSyntheticUser } = require('./helpers');
+
+// ── Live-shaped practice (runs in the page) ──────────────────────────────────────────────────────────────
+function buildLive(o) {
+  o = o || {};
+  _isRestoring = true;
+  S.irGroups = ['North', 'South', 'Western'];
+  S.sites = [['CHN', 'North'], ['CHE', 'North'], ['Riverview', 'North'], ['CHS', 'South'], ['STFS', 'South'], ['Fran-Western', 'Western'], ['At Home / Remote', '']]
+    .map(([name, irGroup]) => ({ name, irGroup, irAnchors: [], irFillins: [] }));
+  // [id, last, irFte, drFte, group, start, prim, pools]
+  const roster = [
+    [26386, 'Nadler', 0.75, 0, 'North', '2024-07-08', 'Riverview', ['Western', 'South']],
+    [26388, 'Novak', 1, 0, 'North', '', 'CHN', ['South', 'Western']],
+    [26389, 'Nash', 1, 0, 'North', '', 'CHN', ['Western', 'South']],
+    [26391, 'Noble', 1, 0, 'North', '2024-04-01', 'CHE', ['Western', 'South']],
+    [26392, 'Norris', 0.5, 0, 'North', '', 'CHN', ['South', 'Western']],
+    [106061, 'Nguyen', 1, 0, 'North', '', '', ['Western', 'South']],
+    [106062, 'Nolan', 1, 0, 'North', '', '', ['Western', 'South']],
+    [200, 'Sato', 1, 0, 'South', '2025-07-05', 'CHS', []],
+    [201, 'Silva', 1, 0, 'South', '2025-07-04', 'CHS', []],
+    [203, 'Stone', 1, 0, 'South', '', 'STFS', []],
+    [205, 'Shah', 1, 0, 'South', '', 'STFS', []],
+    [206, 'Soto', 0.5, 0.5, 'South', '', 'CHS', []],
+    [207, 'Sears', 0.5, 0.5, 'South', '', 'STFS', []],
+    [26500, 'Sharp', 0.2, 0, 'South', '2024-12-01', 'CHS', []],
+    [103840, 'Starr', 1, 0, 'South', '2027-05-01', '', []],
+    [106404, 'Sloan', 1, 0, 'South', '', '', ['North', 'Western']],
+    [106405, 'Snyder', 1, 0, 'South', '', '', ['North', 'Western']],
+  ].filter(r => !(o.drop || []).includes(r[0]));
+  S.physicians = roster.map(([id, last, irFte, drFte, irGroup, start, prim, pools]) => Object.assign({
+    id, first: 'T', last, role: drFte > 0 ? 'MIXED' : 'IR', drFte, irFte, irGroup, irSitePrim: prim || null,
+    drSubs: [], irSubs: [], address: '', shiftElig: { s1: true, wknd: false }, irCallBlackouts: [], siteRules: [], tbRules: [],
+    dayConditions: [], callDayRules: [], siteSeqRules: [], allowedSites: [], irCallPools: pools.slice(),
+  }, start ? { startDate: start } : {}));
+  // two DR physicians (not involved in IR call)
+  S.physicians.push({ id: 900, first: 'T', last: 'Dryden', role: 'DR', drFte: 1, irFte: 0, irGroup: null, drSubs: [], irSubs: [], shiftElig: { s1: true } });
+  S.physicians.push({ id: 901, first: 'T', last: 'Draper', role: 'DR', drFte: 1, irFte: 0, irGroup: null, drSubs: [], irSubs: [], shiftElig: { s1: true } });
+  // the six call holidays, each with its weekend; IR holiday slots for North and South
+  const hol = (name, year, dates) => ({ id: 'h-' + name.replace(/\W/g, ''), name, year, dates, drSlots: 1, irSlotsByGroup: { North: 1, South: 1 } });
+  S.holidayDefs = [
+    hol("New Year's Day", 2026, ['2027-01-01', '2027-01-02', '2027-01-03']),
+    hol('Memorial Day', 2027, ['2027-05-29', '2027-05-30', '2027-05-31']),
+    hol('Independence Day', 2027, ['2027-07-03', '2027-07-04', '2027-07-05']),
+    hol('Labor Day', 2027, ['2027-09-04', '2027-09-05', '2027-09-06']),
+    hol('Thanksgiving', 2027, ['2027-11-25', '2027-11-26', '2027-11-27', '2027-11-28']),
+    hol('Christmas', 2027, ['2027-12-24', '2027-12-25', '2027-12-26']),
+    hol("New Year's Day", 2027, ['2027-12-31', '2028-01-01', '2028-01-02']),
+  ];
+  // vacations: four Mon–Fri weeks per IR physician, spread through the year by roster position
+  S.vacations = []; let vid = 70000;
+  S.physicians.filter(p => p.irFte > 0).forEach((p, i) => {
+    [0, 13, 26, 39].forEach(w0 => {
+      const wk = (w0 + i * 3) % 50 + 1;                                     // week 1..50
+      const mon = addDays('2027-01-04', (wk - 1) * 7);
+      S.vacations.push({ id: vid++, physId: p.id, start: mon, end: addDays(mon, 4), type: 'vacation' });
+    });
+  });
+  S.irCalls = []; S.holidays = []; S.irShifts = []; S.drShifts = []; S.weekendCalls = [];
+  S.natLangRules = []; S.tumorBoards = []; S.clinics = []; S.openShifts = [];
+  S.irShiftSlots = {}; S.irShiftSlotLabels = {}; S.irSlots = {};
+  S.nextId = 90000;
+  S.cfg = Object.assign({}, S.cfg, { irDailyMaxYr: 30, irWkndMaxYr: 7, irDailyMax: 30, irWkndMax: 7, irMax: 30 });
+  if (o.ownPool !== undefined) S.cfg.irDailyOwnPool = o.ownPool;
+  _isRestoring = false;
+  if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
+  if (typeof _repopulateIRGroupSelects === 'function') _repopulateIRGroupSelects();
+}
+
+// Preview the IR call builder (runs in the page) and summarise it.
+async function previewRun(period, typ, ym) {
+  nav('ir-auto', document.querySelector('.snav-item[data-pg="ir-auto"]'));
+  const yr = document.getElementById('ira-yr');
+  if (![...yr.options].some(o => o.value === '2027')) { const o = document.createElement('option'); o.value = '2027'; o.textContent = '2027'; yr.appendChild(o); }
+  yr.value = '2027';
+  document.getElementById('ira-period').value = period || 'year'; _iraTogglePeriodInputs();
+  if (ym) document.getElementById('ira-mo').value = ym;
+  document.getElementById('ira-type').value = typ || 'both';
+  document.getElementById('ira-grp').value = 'both';
+  S.iraPreview = [];
+  previewIRAA._deferred = true;
+  try { previewIRAA(); } finally { previewIRAA._deferred = false; }
+  const pv = (S.iraPreview || []).map(a => ({ physId: a.physId, date: a.date, callType: a.callType, irGroup: a.irGroup, notes: a.notes, cover: !!a._cover }));
+  const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); };
+  const r6 = x => (typeof x === 'number' && isFinite(x)) ? Math.round(x * 1e6) / 1e6 : (x === Infinity ? 'inf' : x);
+  const last = previewIRAA._last || {};
+  const lim = {};
+  Object.entries(last.lim || {}).forEach(([id, L]) => {
+    const one = K => K ? Object.fromEntries(['max', 'before', 'inP', 'after', 'pace', 'pm', 'toDate', 'can', 'ceil', 'base', 'share', 'cap', 'xB', 'xP', 'xA', 'coverOnly']
+      .filter(k => K[k] !== undefined).map(k => [k, r6(K[k])])) : null;
+    lim[id] = { D: one(L.D), W: one(L.W) };
+  });
+  const box = document.getElementById('ira-box');
+  const gapNote = [...box.querySelectorAll('.note')].find(x => /unfilled slot/.test(x.textContent));
+  const gapRows = gapNote && gapNote.querySelector('div') ? gapNote.querySelector('div').innerHTML.split('<br>') : [];
+  const planStr = pv.map(a => [a.physId, a.date, a.callType, a.irGroup, a.notes].join('|')).join('\n');
+  const openOf = Object.fromEntries(getIRGroups().map(g => [g, Object.fromEntries(['daily', 'weekend'].map(k => [k,
+    _irYearSlots(k, 2027, g).filter(d => _iraMonths().includes(d.slice(0, 7)) && !pv.some(a => a.irGroup === g && a.callType === k && a.date === d)
+      && !S.irCalls.some(c => c.irGroup === g && c.callType === k && c.date === d)).length]))]));
+  return { n: pv.length, planHash: fnv(planStr), gaps: gapRows.length, gapHash: fnv(gapRows.join('\n')), lim, limHash: fnv(JSON.stringify(lim)),
+    pools: last.pools || null, pv, openOf, text: box.textContent.replace(/\s+/g, ' ') };
+}
+
+// Everything else that sizes call by FTE (runs in the page), for the no-rows identity.
+function otherNumbers() {
+  const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); };
+  const r6 = x => (typeof x === 'number' && isFinite(x)) ? Math.round(x * 1e6) / 1e6 : String(x);
+  const ir = S.physicians.filter(p => p.irFte > 0);
+  const months = Array.from({ length: 12 }, (_, i) => `2027-${String(i + 1).padStart(2, '0')}`);
+  const out = {
+    max: ir.map(p => [p.id, _irCallMaxYear(p, 'daily', 2027), _irCallMaxYear(p, 'weekend', 2027), _irCallMaxYear(p, 'daily', 2028)].map(r6)),
+    tgt: ir.map(p => [p.id, ...months.map(m => r6(irDailyTargetMonth(p, m))), ...months.map(m => r6(irWkndTargetMonth(p, m))),
+      r6(irDailyTargetAdjusted(p, months.slice(0, 6))), r6(irWkndTargetAdjusted(p, months.slice(6)))]),
+    grp: getIRGroups().map(g => [g, r6(irGroupTotalFte(g)), r6(_irGroupFteOnStaff(g, months)), r6(_irGroupFteOnStaff(g, months.slice(3, 6)))]),
+    hol: getIRGroups().map(g => [g, _holPoolPhysicians('IR-' + g).map(p => p.id), ...ir.map(p => r6(_holPoolFteProp(p, 'IR-' + g, 2027)))]),
+    yearSlots: getIRGroups().map(g => [g, _irYearSlots('daily', 2027, g).length, _irYearSlots('weekend', 2027, g).length]),
+  };
+  return { out, hash: fnv(JSON.stringify(out)) };
+}
+
+// Apply the current IR call preview without the dialogs (runs in the page).
+async function applyRun() {
+  const c0 = window.confirm, a0 = window.alert; window.confirm = () => true; window.alert = () => {};
+  try { applyIRAA(); } finally { window.confirm = c0; window.alert = a0; }
+  await new Promise(r => setTimeout(r, 50));
+  if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
+}
+
+// Rebalance → IR calls preview (runs in the page).
+function rebalanceRun(period, typ) {
+  const fnv = s => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; } return ('0000000' + h.toString(16)).slice(-8); };
+  nav('ir-rebalance', document.querySelector('.snav-item[data-pg="ir-rebalance"]')); renderIRRebalancePrep();
+  const ys = document.getElementById('irr-yr'); if (![...ys.options].some(o => o.value === '2027')) { const o = document.createElement('option'); o.value = '2027'; o.textContent = '2027'; ys.appendChild(o); } ys.value = '2027';
+  document.getElementById('irr-period').value = period || 'H1'; document.getElementById('irr-grp').value = 'both'; document.getElementById('irr-type').value = typ || 'both';
+  _irrPlan = null; previewIRRebalance._deferred = true;
+  try { previewIRRebalance(); } finally { previewIRRebalance._deferred = false; }
+  const plan = _irrPlan || { daily: [], weekend: [] };
+  const rows = [...plan.daily, ...plan.weekend].map(a => [a.physId, a.date, a.callType, a.irGroup, a.isSwap ? 1 : 0, a.constrained ? 1 : 0, a.stage2 ? 1 : 0].join('|'));
+  const lim = JSON.stringify(Object.keys(plan.lim || {}).sort().map(id => [id, ['D', 'W'].map(k => { const L = plan.lim[id][k]; return L ? [Math.round(L.base * 1e6) / 1e6, Math.round(L.share * 1e6) / 1e6, String(L.max), L.outside] : null; })]));
+  return { n: rows.length, hash: fnv(rows.join('\n')), limHash: fnv(lim), failed: (plan.failedD || []).length + (plan.failedW || []).length, swaps: (plan.swapsD || 0) + (plan.swapsW || 0) };
+}
+
+const FN = { build: buildLive.toString(), preview: previewRun.toString(), other: otherNumbers.toString(), apply: applyRun.toString(), rebal: rebalanceRun.toString() };
+const fn = s => new Function('return ' + s)();
+
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 11, 3, 12));
+  await openApp(page, '/index.html?e2e=call-fte');
+  await launchSyntheticUser(page, 'superuser');
+});
+
+// ── (a) No rows, switch off: everything is exactly what rs-v141 gives ─────────────────────────────────────
+test('no-rows identity: with no call-FTE rows and the switch off, plans, limits and shares are rs-v141\'s', async ({ page }) => {
+  test.setTimeout(240_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), on = new Function('return ' + FN.other)(),
+      ap = new Function('return ' + FN.apply)(), rb = new Function('return ' + FN.rebal)();
+    b({ ownPool: false });
+    const year = await pv('year', 'both'), h1 = await pv('H1', 'both'), mar = await pv('month', 'both', '2027-03');
+    const other = on();
+    // a whole year applied, then Rebalance → IR calls for each half
+    await pv('year', 'both'); await ap();
+    const rH1 = rb('H1', 'both'), rH2 = rb('H2', 'both');
+    const strip = x => ({ n: x.n, planHash: x.planHash, gaps: x.gaps, gapHash: x.gapHash, limHash: x.limHash, pools: x.pools, openOf: x.openOf });
+    const limTable = Object.fromEntries(Object.entries(year.lim).map(([id, L]) => [id, [L.D.max, L.D.pace, L.D.pm, L.D.base, L.D.share, L.D.cap, L.W.max, L.W.pace, L.W.pm, L.W.base, L.W.share, L.W.cap]]));
+    return { year: strip(year), h1: strip(h1), mar: strip(mar), limTable, other: other.hash, otherOut: other.out, rH1, rH2 };
+  }, FN);
+  if (process.env.CFTE_DUMP) require('fs').writeFileSync(process.env.CFTE_DUMP, JSON.stringify(r, null, 1));
+  delete r.otherOut;                                  // summarised by r.other (its hash)
+  expect(r).toEqual(REF_V141);
+});
+
+// ── (b) Rows by group and dates ──────────────────────────────────────────────────────────────────────────
+test('rows by group and dates: North 0.5 Jan–Jun then Western 0.5 Jul–Dec — each pool only in its months, shares date-weighted, ONE yearly maximum', async ({ page }) => {
+  test.setTimeout(120_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({ ownPool: false });
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '2027-12-31' }];
+    nv.irCallPools = [];                                   // only the rows: no cover from a preference list
+    const x = await pv('year', 'both');
+    const mine = x.pv.filter(a => a.physId === 26388);
+    // the fair share of North's weekday slots, worked out here from the definition: slots × weight ÷ Σ weights,
+    // weight = Σ over the slots of the call FTE on that date (start dates counted)
+    const slots = _irYearSlots('daily', 2027, 'North');
+    const w = p => p.id === 26388 ? 0.5 * slots.filter(d => d <= '2027-06-30').length : p.irFte * slots.filter(d => _physStartedBy(p, d)).length;
+    const north = S.physicians.filter(p => p.irGroup === 'North' && p.irFte > 0);
+    const expectNorth = slots.length * w(nv) / north.reduce((s, p) => s + w(p), 0);
+    const L = (previewIRAA._last.lim || {})[26388] || {};
+    return {
+      northDates: mine.filter(a => a.irGroup === 'North').map(a => a.date), westDates: mine.filter(a => a.irGroup === 'Western').map(a => a.date),
+      other: mine.filter(a => a.irGroup !== 'North' && a.irGroup !== 'Western').length, cover: mine.filter(a => a.cover).length,
+      nD: mine.filter(a => a.callType === 'daily').length, nW: mine.filter(a => a.callType === 'weekend').length,
+      maxD: _irCallMaxYear(nv, 'daily', 2027), maxW: _irCallMaxYear(nv, 'weekend', 2027), limD: L.D && L.D.max, limW: L.W && L.W.max,
+      baseNorth: L.D && L.D.byGroup && L.D.byGroup.North ? L.D.byGroup.North.base : null, expectNorth,
+      yearFte: _callFteYear(nv, 2027), weight: _callFteWeight(nv, 'North', slots), half: slots.filter(d => d <= '2027-06-30').length,
+      inNorthJul: _callFteOn(nv, 'North', '2027-07-01'), inWestJun: _callFteOn(nv, 'Western', '2027-06-30'),
+      summary: _callFteSummary(nv, 2027).text,
+    };
+  }, FN);
+  expect(r.northDates.length).toBeGreaterThan(0);
+  expect(r.westDates.length).toBeGreaterThan(0);
+  expect(r.northDates.every(d => d <= '2027-06-30')).toBe(true);           // North only Jan–Jun …
+  expect(r.westDates.every(d => d >= '2027-07-01')).toBe(true);            // … Western only Jul–Dec (a weekend call dated Fri Jun 30 would be Western's? none)
+  expect(r.other).toBe(0);
+  expect(r.cover).toBe(0);
+  expect(r.inNorthJul).toBe(0);
+  expect(r.inWestJun).toBe(0);
+  expect(r.weight).toBe(0.5 * r.half);                                     // date-weighted
+  expect(r.baseNorth).toBeCloseTo(r.expectNorth, 6);
+  expect(r.yearFte).toBeCloseTo(0.5, 9);
+  expect([r.maxD, r.maxW]).toEqual([15, 4]);                               // ONE maximum: 30 × 0.5, 7 × 0.5
+  expect([r.limD, r.limW]).toEqual([15, 4]);
+  expect(r.nD).toBeLessThanOrEqual(15);                                    // over both groups together
+  expect(r.nW).toBeLessThanOrEqual(4);
+  expect(r.summary).toBe('2027: North 0.50 (Jan–Jun) + Western 0.50 (Jul–Dec) → 0.50 call FTE · weekday maximum 15 · weekend maximum 4');
+  // switch on: the weekday limit is the rounded-up fair share of both pools' weekdays, and both pools get their part
+  const on = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({ ownPool: true });
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '2027-12-31' }];
+    nv.irCallPools = [];
+    const x = await pv('year', 'both');
+    const d = x.pv.filter(a => a.physId === 26388 && a.callType === 'daily');
+    const sh = _irOwnPoolShares(2027)[26388], L = previewIRAA._last.lim[26388].D;
+    // the one limit is the date-by-date share of both pools; inside a pool the build splits that pool's slots by its
+    // fair share (_irFairShares), so the cap per pool is the build's own (L.byGroup.North.cap), not a split of the limit
+    return { north: d.filter(a => a.irGroup === 'North').map(a => a.date), west: d.filter(a => a.irGroup === 'Western').map(a => a.date),
+      limit: _irOwnPoolLimit(nv, 2027), shares: sh, northShareCap: L.byGroup.North.cap, westSlotsH2: _irYearSlots('daily', 2027, 'Western').filter(x => x >= '2027-07-01').length };
+  }, FN);
+  expect(on.north.length).toBeGreaterThan(0);
+  expect(on.west.length).toBeGreaterThan(0);
+  expect(on.north.every(d => d <= '2027-06-30') && on.west.every(d => d >= '2027-07-01')).toBe(true);
+  expect(on.limit).toBe(Math.ceil(on.shares.byGroup.North + on.shares.byGroup.Western - 1e-9));
+  expect(on.north.length + on.west.length).toBeLessThanOrEqual(on.limit);
+  expect(on.north.length).toBeLessThanOrEqual(on.northShareCap);
+  expect(on.shares.byGroup.Western).toBeCloseTo(on.westSlotsH2, 9);        // date by date: Western only counts from July
+});
+
+test('Rebalance → IR calls follows the rows: each pool only in its months, one maximum over both', async ({ page }) => {
+  test.setTimeout(120_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)(), rb = new Function('return ' + FN.rebal)();
+    b({ ownPool: false });
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '2027-12-31' }];
+    nv.irCallPools = [];
+    await pv('year', 'both'); await ap();
+    const out = {};
+    for (const h of ['H1', 'H2']) {
+      rb(h, 'both');
+      const rows = [...(_irrPlan.daily || []), ...(_irrPlan.weekend || [])].filter(a => a.physId === 26388);
+      const kept = S.irCalls.filter(c => c.physId === 26388 && !rows.some(a => a.date === c.date && a.irGroup === c.irGroup && a.callType === c.callType));
+      out[h] = { north: rows.filter(a => a.irGroup === 'North').map(a => a.date), west: rows.filter(a => a.irGroup === 'Western').map(a => a.date),
+        other: rows.filter(a => a.irGroup !== 'North' && a.irGroup !== 'Western').length, maxD: _irrPlan.lim[26388] && _irrPlan.lim[26388].D ? _irrPlan.lim[26388].D.max : null };
+    }
+    return out;
+  }, FN);
+  expect(r.H1.west.length).toBe(0);
+  expect(r.H1.north.every(d => d <= '2027-06-30')).toBe(true);
+  expect(r.H2.north.length).toBe(0);
+  expect(r.H2.west.length).toBeGreaterThan(0);
+  expect(r.H2.west.every(d => d >= '2027-07-01')).toBe(true);
+  expect(r.H1.other + r.H2.other).toBe(0);
+  expect([r.H1.maxD, r.H2.maxD]).toEqual([15, 15]);
+});
+
+// ── (c) A pool whose only member holds a row ───────────────────────────────────────────────────────────────
+test('a pool with one row-holder: the holder covers it by call FTE up to their one maximum; the rest goes to physicians who list it, as before (weekend only while the switch is on)', async ({ page }) => {
+  test.setTimeout(120_000);
+  const run = own => page.evaluate(async ({ FN, own }) => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({ ownPool: own });
+    const ns = S.physicians.find(p => p.id === 26389);
+    ns.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '', to: '' }];
+    const x = await pv('year', 'both');
+    const west = x.pv.filter(a => a.irGroup === 'Western');
+    const listsWestern = new Set(S.physicians.filter(p => _physCallPools(p).includes('Western')).map(p => p.id));
+    return {
+      holderD: west.filter(a => a.physId === 26389 && a.callType === 'daily').length, holderW: west.filter(a => a.physId === 26389 && a.callType === 'weekend').length,
+      holderCover: west.filter(a => a.physId === 26389 && a.cover).length,
+      othersD: west.filter(a => a.physId !== 26389 && a.callType === 'daily').length, othersW: west.filter(a => a.physId !== 26389 && a.callType === 'weekend').length,
+      othersAllCover: west.filter(a => a.physId !== 26389).every(a => a.cover && listsWestern.has(a.physId)),
+      nsD: x.pv.filter(a => a.physId === 26389 && a.callType === 'daily').length, nsW: x.pv.filter(a => a.physId === 26389 && a.callType === 'weekend').length,
+      maxD: _irCallMaxYear(ns, 'daily', 2027), maxW: _irCallMaxYear(ns, 'weekend', 2027), members: _callGroupMembers('Western', '2027-01-01', '2027-12-31').map(p => p.id),
+      dailyCover: x.pv.filter(a => a.callType === 'daily' && a.cover).length,
+      nsByGroup: ['North', 'Western'].map(g => x.pv.filter(a => a.physId === 26389 && a.callType === 'daily' && a.irGroup === g).length),
+    };
+  }, { FN, own });
+  const off = await run(false), on = await run(true);
+  expect(off.members).toEqual([26389]);
+  for (const r of [off, on]) {
+    expect(r.holderD).toBeGreaterThan(0);                // the holder takes Western call as a member (stage 1) …
+    expect(r.holderW).toBeGreaterThan(0);
+    expect(r.holderCover).toBe(0);                       // … not as cover
+    expect(r.othersW).toBeGreaterThan(0);                // the rest of Western's weekends: physicians who list Western
+    expect(r.othersAllCover).toBe(true);
+    expect(r.nsW).toBeLessThanOrEqual(r.maxW);           // weekend maximum 7 × 1.0, over North and Western together
+  }
+  expect(off.maxD).toBe(30);
+  expect(off.nsD).toBeLessThanOrEqual(30);               // switch off: one weekday maximum over both pools
+  expect(off.nsByGroup[0]).toBeGreaterThan(0);           // switch off: the one maximum is shared by both pools —
+  expect(off.nsByGroup[1]).toBeGreaterThan(0);           //   the pool built first (North, short) does not spend it all
+  expect(off.dailyCover).toBeGreaterThan(0);             // switch off: weekday cover from the lists, as before
+  expect(on.othersD).toBe(0);                            // switch on: no weekday cover from the lists
+  expect(on.dailyCover).toBe(0);
+  expect(on.nsW).toBe(off.nsW);                          // weekend unchanged by the switch
+  expect(on.othersW).toBe(off.othersW);
+});
+
+// ── (d) The switch: weekday call within the own pool ─────────────────────────────────────────────────────
+test('switch on: weekday call only in the own call-FTE pools, at most the rounded-up fair share; a short pool covers its own weekdays; weekends identical to switch off', async ({ page }) => {
+  test.setTimeout(180_000);
+  const run = (own, drop) => page.evaluate(async ({ FN, own, drop }) => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({ ownPool: own, drop });
+    const x = await pv('year', 'both');
+    const wk = x.pv.filter(a => a.callType === 'weekend').map(a => [a.physId, a.date, a.irGroup, a.notes].join('|')).join('\n');
+    const byP = {}; x.pv.filter(a => a.callType === 'daily').forEach(a => { byP[a.physId] = (byP[a.physId] || 0) + 1; });
+    const over = Object.entries(byP).filter(([id, n]) => n > _irOwnPoolLimit(_physById(+id), 2027)).map(([id, n]) => `${id}:${n}>${_irOwnPoolLimit(_physById(+id), 2027)}`);
+    const outside = x.pv.filter(a => a.callType === 'daily' && !(_callFteOn(_physById(a.physId), a.irGroup, a.date) > 0)).length;
+    const southD = x.pv.filter(a => a.callType === 'daily' && a.irGroup === 'South');
+    return { wk, nW: x.pv.filter(a => a.callType === 'weekend').length, over, outside, dailyCover: x.pv.filter(a => a.callType === 'daily' && a.cover).length,
+      openSouthD: x.openOf.South.daily, openNorthD: x.openOf.North.daily, southByOthers: southD.filter(a => _physById(a.physId).irGroup !== 'South').length,
+      text: /weekday limit|own pool|within each pool/i.test(x.text) };
+  }, { FN, own, drop });
+  // the practice as it is (North short of weekday cover under the 30 maximum)
+  const off = await run(false, []), on = await run(true, []);
+  expect(on.wk).toBe(off.wk);                            // weekend call identical, switch on or off
+  expect(on.outside).toBe(0);                            // no weekday call outside the pools they have call FTE in
+  expect(on.dailyCover).toBe(0);
+  expect(on.over).toEqual([]);                           // weekday count ≤ the rounded-up fair share
+  expect(off.dailyCover).toBeGreaterThan(0);             // off: South volunteers covered North weekdays
+  expect(on.openNorthD).toBeLessThanOrEqual(off.openNorthD);
+  // South short (Sloan and Snyder gone): ~42 weekday calls per 1.0 FTE against the 30 maximum
+  const offS = await run(false, [106404, 106405]), onS = await run(true, [106404, 106405]);
+  expect(onS.wk).toBe(offS.wk);
+  expect(onS.over).toEqual([]);
+  expect(onS.outside).toBe(0);
+  expect(onS.southByOthers).toBe(0);                     // South's weekdays by South
+  expect(offS.openSouthD).toBeGreaterThan(15);           // off: left open at the maximum
+  expect(onS.openSouthD * 4).toBeLessThan(offS.openSouthD);   // on: far fewer open
+});
+
+// ── (e) Daily work stays at home ─────────────────────────────────────────────────────────────────────────
+test('weekday call in a pool other than the primary group keeps its paired procedure shift at the physician\'s own primary site and group', async ({ page }) => {
+  test.setTimeout(120_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)();
+    b({ ownPool: true });
+    const nd = S.physicians.find(p => p.id === 26386);   // primary group North, primary site Riverview
+    nd.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
+    await pv('H1', 'daily'); await ap();
+    const calls = S.irCalls.filter(c => c.physId === 26386 && c.callType === 'daily');
+    const shiftOf = c => S.irShifts.find(s => s.physId === 26386 && s.date === c.date && s.shift !== 'Home');
+    const west = calls.filter(c => c.irGroup === 'Western');
+    return { nWest: west.length, nNorth: calls.filter(c => c.irGroup === 'North').length,
+      westShifts: west.map(c => { const s = shiftOf(c); return s ? s.site + '|' + s.irGroup : 'none'; }),
+      notes: [...new Set(west.map(c => c.notes))] };
+  }, FN);
+  expect(r.nWest).toBeGreaterThan(0);
+  expect(r.nNorth).toBeGreaterThan(0);
+  expect([...new Set(r.westShifts)]).toEqual(['Riverview|North']);
+  expect(r.notes).toEqual(['Auto']);                     // a call in a pool they have call FTE in is not cover
+});
+
+// ── (f) Settings → IR Groups: rename / remove ─────────────────────────────────────────────────────────────
+test('removing an IR group with Reassign moves call-FTE rows to the new group; Clear removes them; the profile key goes when none are left', async ({ page }) => {
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    S.irGroups = ['North', 'South', 'Western', 'Eastern'];
+    const p = S.physicians.find(x => x.id === 26388);
+    p.irCallFte = [{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }];
+    const q = S.physicians.find(x => x.id === 26389);
+    q.irCallFte = [{ group: 'Eastern', fte: 1, from: '', to: '' }];
+    const a0 = (S.auditLog || []).length;
+    const cnt = _irGroupCascadeCount('Western').callFte;
+    // the modal lists it and offers Reassign
+    removeIRGroup('Western');
+    const modal = document.getElementById('ir-group-remove-body').textContent.replace(/\s+/g, ' ');
+    closeModal('ir-group-remove-modal');
+    _doRemoveIRGroup('Western', 'reassign', 'Eastern');                  // = rename Western → Eastern
+    const afterRename = JSON.parse(JSON.stringify(p.irCallFte));
+    _doRemoveIRGroup('Eastern', 'strip', null);
+    const afterStrip = JSON.parse(JSON.stringify(p.irCallFte || null)), qHas = q.hasOwnProperty('irCallFte');
+    const audits = (S.auditLog || []).slice(a0).filter(e => e.action === 'phys.irCallFte').map(e => e.detail);
+    return { cnt, modal, afterRename, afterStrip, qHas, audits };
+  }, FN);
+  expect(r.cnt).toBe(1);
+  expect(r.modal).toContain('call FTE in it');
+  expect(r.afterRename).toEqual([{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Eastern', fte: 0.5, from: '2027-07-01', to: '' }]);
+  expect(r.afterStrip).toEqual([{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }]);
+  expect(r.qHas).toBe(false);                            // all rows gone → the key goes (IR FTE in the primary group again)
+  expect(r.audits.length).toBe(3);
+  expect(r.audits[0]).toEqual({ id: 26388, from: 'North 0.5 2027-01-01–2027-06-30; Western 0.5 2027-07-01–', to: 'North 0.5 2027-01-01–2027-06-30; Eastern 0.5 2027-07-01–' });
+});
+
+test('call-FTE rows travel: physician import/export cell, the AI tool, and the load check', async ({ page }) => {
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    const p = S.physicians.find(x => x.id === 26388);
+    const parsed = _callFteParseCell('north 0.5 2027-01-01..2027-06-30; Western 0.5 2027-07-01..');
+    const bad = _callFteParseCell('North 0.5; Nowhere 0.5');
+    const none = _callFteParseCell('none'), blank = _callFteParseCell('');
+    p.irCallFte = parsed.rows;
+    const cell = _callFteCell(p);
+    const ai = _aiExecuteTool('update_physician', { physId: 26389, irCallFte: [{ group: 'South', fte: 0.5, from: '2027-01-01', to: '' }, { group: 'South', fte: 0.5, from: '2027-06-01', to: '' }] });
+    const ai2 = _aiExecuteTool('update_physician', { physId: 26389, irCallFte: [{ group: 'South', fte: 0.5, from: '2027-01-01', to: '' }] });
+    const q = JSON.parse(JSON.stringify(S.physicians.find(x => x.id === 26389)));
+    const v1 = _validatePhysician({ id: 5, first: 'A', last: 'B', drFte: 0, irFte: 1, irCallFte: [{ group: 'North', fte: 0.5, from: '', to: '' }, 'junk', null, { fte: 1 }] });
+    const v2 = _validatePhysician({ id: 6, first: 'A', last: 'B', drFte: 0, irFte: 1, irCallFte: [{ group: 'Gone', fte: 7, from: 'x', to: '' }] });
+    return { parsed, bad, none, blank, cell, ai, ai2, q: q.irCallFte, v1: v1.fixed.irCallFte, v1i: v1.issues, v2: v2.fixed.irCallFte, v2i: v2.issues };
+  }, FN);
+  expect(r.parsed.errors).toEqual([]);
+  expect(r.parsed.rows).toEqual([{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }]);
+  expect(r.bad.rows).toBeUndefined();                    // part unreadable → the stored rows stay as they are
+  expect(r.bad.errors.join(' ')).toContain('Nowhere');
+  expect(r.none.rows).toEqual([]);
+  expect(r.blank.rows).toBeUndefined();
+  expect(r.cell).toBe('North 0.5 2027-01-01..2027-06-30; Western 0.5 2027-07-01..');
+  expect(r.ai.ok).toBe(false);                           // overlapping South rows refused, nothing changed
+  expect(r.ai.error).toContain('cover the same dates');
+  expect(r.ai2.ok).toBe(true);
+  expect(r.q).toEqual([{ group: 'South', fte: 0.5, from: '2027-01-01', to: '' }]);
+  expect(r.v1).toEqual([{ group: 'North', fte: 0.5, from: '', to: '' }]);   // only rows that are not rows at all go
+  expect(r.v1i.join(' ')).toContain('3 malformed row(s) removed');
+  expect(r.v2).toEqual([{ group: 'Gone', fte: 7, from: 'x', to: '' }]);      // kept as stored (the helpers skip it)
+  expect(r.v2i).toEqual([]);
+});
+
+// ── (g) A preview goes stale when rows or the switch change ─────────────────────────────────────────────────
+test('editing call-FTE rows or the switch makes an IR call preview stale (_iraStamp)', async ({ page }) => {
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    const s0 = _iraStamp();
+    const p = S.physicians.find(x => x.id === 26388);
+    p.irCallFte = [{ group: 'North', fte: 1, from: '', to: '' }];
+    const s1 = _iraStamp();
+    p.irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }];
+    const s2 = _iraStamp();
+    S.cfg.irDailyOwnPool = true;
+    const s3 = _iraStamp();
+    return { a: s0 !== s1, b: s1 !== s2, c: s2 !== s3, same: _iraStamp() === s3 };
+  }, FN);
+  expect(r).toEqual({ a: true, b: true, c: true, same: true });
+});
+
+// ── (h) Previews and renders never write S ───────────────────────────────────────────────────────────────
+test('previews, summaries and the FTE screens with call-FTE rows and the switch on write nothing to S', async ({ page }) => {
+  test.setTimeout(120_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), rb = new Function('return ' + FN.rebal)();
+    b({ ownPool: true });
+    S.physicians.find(x => x.id === 26388).irCallFte = [{ group: 'North', fte: 0.5, from: '2027-01-01', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }];
+    S.physicians.find(x => x.id === 26389).irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '', to: '' }];
+    await new Promise(res => setTimeout(res, 50));
+    const snap = () => JSON.stringify([S.physicians, S.irCalls, S.irShifts, S.cfg, S.irGroups, S.holidays]);
+    await pv('year', 'both');                            // sets the controls (the helper itself resets S.iraPreview)
+    await new Promise(res => setTimeout(res, 50));
+    const d0 = _dirtySeq, s0 = snap();
+    const run = (period, typ, ym) => {
+      document.getElementById('ira-period').value = period; _iraTogglePeriodInputs();
+      if (ym) document.getElementById('ira-mo').value = ym;
+      document.getElementById('ira-type').value = typ;
+      previewIRAA._deferred = true; try { previewIRAA(); } finally { previewIRAA._deferred = false; }
+    };
+    run('year', 'both'); run('H2', 'daily'); run('month', 'weekend', '2027-08');
+    rb('H1', 'both');
+    _callFteSummary(_physById(26388), 2027); _callFteSummary(_physById(26388), 2028, [{ group: 'South', fte: 0.5, from: '', to: '' }]);
+    _callFteValidate([{ group: 'North', fte: '0.5', from: '', to: '' }]);
+    _irOwnPoolSharesFor(_physById(26388), [{ group: 'South', fte: 0.5, from: '', to: '' }], 2027);
+    nav('fte', document.querySelector('.snav-item[data-pg="fte"]'));
+    try { renderFTE(); } catch (e) { return { err: 'renderFTE ' + e.message }; }
+    try { renderFTEPeriod(); } catch (e) { return { err: 'renderFTEPeriod ' + e.message }; }
+    try { renderFTECareer(); } catch (e) { return { err: 'renderFTECareer ' + e.message }; }
+    renderIRRebalancePrep();
+    await new Promise(res => setTimeout(res, 50));
+    return { dirty: _dirtySeq - d0, same: snap() === s0, err: null };
+  }, FN);
+  expect(r.err).toBeNull();
+  expect(r.dirty).toBe(0);
+  expect(r.same).toBe(true);
+});
+
+// ── The helpers the profile uses ─────────────────────────────────────────────────────────────────────────
+test('row checks and the yearly summary read in plain words', async ({ page }) => {
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: true });
+    const v = _callFteValidate([
+      { group: 'North', fte: '0.5', from: '2027-01-01', to: '2027-06-30' },
+      { group: 'North', fte: 0.5, from: '2027-06-01', to: '' },
+      { group: 'Nowhere', fte: 0.5, from: '', to: '' },
+      { group: 'South', fte: 1.5, from: '2027-02-30', to: '' },
+      { group: 'Western', fte: 0.25, from: '2027-09-01', to: '2027-08-01' },
+    ]);
+    const w = _callFteValidate([{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }]);
+    const p = _physById(26392);                          // Norris, IR FTE 0.5, no rows
+    const legacy = _callFteSummary(p, 2027);
+    const edit = _callFteSummary(p, 2027, [{ group: 'North', fte: 0.5, from: '', to: '2027-06-30' }, { group: 'Western', fte: 0.25, from: '2027-07-01', to: '' }]);
+    return { ve: v.errors, vr: v.rows, we: w.errors, ww: w.warnings, wr: w.rows, legacy: legacy.text, legacyFlag: legacy.legacy, edit: edit.text, editFlag: edit.legacy, stored: p.hasOwnProperty('irCallFte') };
+  }, FN);
+  expect(r.ve).toEqual([
+    'Row 3: “Nowhere” is not a call group any more (Settings → IR Groups).',
+    'Row 4: call FTE must be more than 0 and at most 1.',
+    'Row 4: “From” is not a date.',
+    'Row 5: “From” (2027-09-01) is after “To” (2027-08-01).',
+    'Rows 1 and 2: two North rows cover the same dates (2027-01-01 to 2027-06-30 and 2027-06-01 to open-ended) — make them one row, or change the dates.',
+  ]);
+  expect(r.vr).toEqual([]);
+  expect(r.we).toEqual([]);
+  expect(r.ww).toEqual(['From 2027-07-01 the call FTE adds up to 1.25 (North 0.75 + Western 0.50) — more than 1.0.']);
+  expect(r.wr).toEqual([{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }]);
+  expect(r.legacyFlag).toBe(true);
+  expect(r.legacy).toMatch(/^2027: North 0\.50 → 0\.50 call FTE · weekday limit \d+ · weekend maximum 4$/);
+  expect(r.editFlag).toBe(false);
+  expect(r.edit).toMatch(/^2027: North 0\.50 \(Jan–Jun\) \+ Western 0\.25 \(Jul–Dec\) → 0\.374 call FTE · weekday limit \d+ · weekend maximum 3$/);
+  expect(r.stored).toBe(false);                          // a summary of edited rows does not store them
+});
+
+// ── (i) Holiday call follows call FTE (the draw and the IR call it becomes) ─────────────────────────────────
+test('a holiday drawn in a call-FTE pool becomes an IR call in that pool; the primary group\'s holiday holder keeps theirs; a reload changes nothing', async ({ page }) => {
+  test.setTimeout(180_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    window.confirm = () => true; window.alert = () => {};
+    // Novak (primary North, IR FTE 1) takes his 2027 call in Western (rows); every holiday has a Western slot.
+    S.physicians.find(p => p.id === 26388).irCallFte = [{ group: 'Western', fte: 1, from: '2027-01-01', to: '2027-12-31' }];
+    S.holidayDefs.forEach((h, i) => { h.id = 5000 + i; h.irSlotsByGroup = { North: 1, South: 1, Western: 1 }; });
+    nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]'));
+    holTab('autoassign', document.querySelectorAll('#hol-tabs .tab')[2]);
+    await new Promise(res => setTimeout(res, 20));
+    document.getElementById('haa-year').value = '2027';
+    const g = document.getElementById('haa-grp');
+    for (const grp of ['IR-North', 'IR-Western']) {
+      if (![...g.options].some(o => o.value === grp)) { const o = document.createElement('option'); o.value = grp; o.textContent = grp; g.appendChild(o); }
+      g.value = grp; document.getElementById('haa-mode').value = 'weighted';
+      previewHolRandom(); await applyHolRandom(); await new Promise(res => setTimeout(res, 300));
+    }
+    const D = '2027-11-25';   // Thanksgiving, a Thursday: daily call
+    const nh = S.holidays.find(h => h.group === 'IR-North' && h.date === D), wh = S.holidays.find(h => h.group === 'IR-Western' && h.date === D);
+    const calls = S.irCalls.filter(c => c.date === D).map(c => `${c.irGroup}:${c.callType}:${c.physId}`).sort();
+    const westHol = S.irCalls.filter(c => c.irGroup === 'Western' && _isHolidaySyncedCall(c)).length;
+    // what a load / an update from another device runs: nothing to change
+    const before = JSON.stringify([S.irCalls, S.irShifts]), d0 = _dirtySeq;
+    _resyncAllHolidaysCore(); await new Promise(res => setTimeout(res, 50));
+    const quiet = JSON.stringify([S.irCalls, S.irShifts]) === before && _dirtySeq === d0;
+    // deleting the Western holiday assignment removes its Western call
+    window._rsConfirm = async () => true;
+    await deleteHoliday(wh.id);
+    const westAfter = S.irCalls.filter(c => c.date === D && c.irGroup === 'Western').length;
+    return { northHolder: nh && nh.physId, westernHolder: wh && wh.physId, calls, westHol, quiet, westAfter,
+      northAfter: S.irCalls.filter(c => c.date === D && c.irGroup === 'North').map(c => c.physId) };
+  }, FN);
+  expect(r.westernHolder).toBe(26388);
+  expect(r.calls).toContain('Western:daily:26388');                 // filed in Western, where the holiday is …
+  expect(r.calls).toContain(`North:daily:${r.northHolder}`);        // … and North's holiday holder keeps North's call
+  expect(r.westHol).toBeGreaterThan(0);
+  expect(r.quiet).toBe(true);
+  expect(r.westAfter).toBe(0);
+  expect(r.northAfter).toEqual([r.northHolder]);
+});
+
+test('a call-FTE-only physician (IR FTE 0) holds the IR call of a holiday they are drawn for, and losing the holiday removes it', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    const q = S.physicians.find(p => p.id === 106405);
+    q.irFte = 0; q.irCallFte = [{ group: 'South', fte: 1, from: '', to: '' }]; q.irCallPools = [];
+    const inPool = _holPoolPhysicians('IR-South', 2027).some(p => p.id === 106405);
+    _syncHolidayToIRCall(106405, '2027-11-25', 'Thanksgiving', 'IR-South');
+    const calls = S.irCalls.filter(c => c.physId === 106405 && c.date === '2027-11-25').map(c => `${c.irGroup}:${c.callType}`);
+    _removeHolidayIRCall(106405, '2027-11-25', 'IR-South');
+    return { inPool, calls, after: S.irCalls.filter(c => c.physId === 106405).length };
+  }, FN);
+  expect(r.inPool).toBe(true);
+  expect(r.calls).toEqual(['South:daily']);
+  expect(r.after).toBe(0);
+});
+
+// ── (j) Editing a call by hand ───────────────────────────────────────────────────────────────────────────
+test('editing only the notes of a call keeps it in the pool where the holder has call FTE', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    window.confirm = () => true; window.alert = () => {};
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'Western', fte: 1, from: '2027-01-01', to: '2027-12-31' }]; nv.irCallPools = [];
+    S.irCalls.push({ id: 81000, physId: 26388, date: '2027-03-09', callType: 'daily', irGroup: 'Western', site: '', notes: 'Auto' });
+    S.irCalls.push({ id: 81001, physId: 26389, date: '2027-03-09', callType: 'daily', irGroup: 'North', site: '', notes: 'Auto' });
+    if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
+    const coverBefore = _irIsCoverCall(S.irCalls.find(c => c.id === 81000));
+    nav('ir-builder', document.querySelector('.snav-item[data-pg="ir-builder"]'));
+    document.getElementById('irl-mo').value = '2027-03';
+    startEditIRCall(81000);
+    document.getElementById('irle-notes-81000').value = 'Auto (swapped with Dr X)';
+    saveEditIRCall(81000);
+    const c = S.irCalls.find(x => x.id === 81000);
+    return { coverBefore, group: c.irGroup, physId: c.physId, notes: c.notes, westernThatDay: S.irCalls.filter(x => x.date === '2027-03-09' && x.irGroup === 'Western').length };
+  }, FN);
+  expect(r.coverBefore).toBe(false);
+  expect(r.notes).toBe('Auto (swapped with Dr X)');
+  expect(r.group).toBe('Western');
+  expect(r.physId).toBe(26388);
+  expect(r.westernThatDay).toBe(1);
+});
+
+test('a call-FTE-only physician (IR FTE 0): a notes-only edit keeps them as the holder, and they are in the edit, manual-add and IR calendar lists', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({ ownPool: false });
+    window.confirm = () => true; window.alert = () => {};
+    const q = S.physicians.find(p => p.id === 106405);
+    q.irFte = 0; q.irCallFte = [{ group: 'South', fte: 1, from: '', to: '' }]; q.irCallPools = [];
+    return pv('month', 'both', '2027-03').then(x => {
+      const engineUses = x.pv.some(a => a.physId === 106405);
+      S.irCalls.push({ id: 82000, physId: 106405, date: '2027-03-10', callType: 'daily', irGroup: 'South', site: '', notes: 'Auto' });
+      if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
+      nav('ir-builder', document.querySelector('.snav-item[data-pg="ir-builder"]'));
+      renderIRBuilder();
+      const inAdd = [...document.getElementById('ird-phys').options].some(o => +o.value === 106405);
+      document.getElementById('irl-mo').value = '2027-03';
+      startEditIRCall(82000);
+      const inEdit = [...document.getElementById('irle-phys-82000').options].some(o => +o.value === 106405 && o.selected);
+      document.getElementById('irle-notes-82000').value = 'Auto (note edited)';
+      saveEditIRCall(82000);
+      const c = S.irCalls.find(x => x.id === 82000);
+      const sel = document.getElementById('irc-phys');
+      if (sel) { while (sel.options.length > 1) sel.remove(1); }
+      nav('ir-cal', document.querySelector('.snav-item[data-pg="ir-cal"]'));
+      const inCal = sel ? [...sel.options].some(o => +o.value === 106405) : null;
+      return { engineUses, inAdd, inEdit, inCal, physId: c.physId, notes: c.notes, group: c.irGroup };
+    });
+  }, FN);
+  expect(r.engineUses).toBe(true);
+  expect(r.inAdd).toBe(true);
+  expect(r.inEdit).toBe(true);
+  expect(r.inCal).toBe(true);
+  expect(r.notes).toBe('Auto (note edited)');
+  expect(r.physId).toBe(106405);
+  expect(r.group).toBe('South');
+});
+
+test('adding an IR call by hand in a pool the physician has call FTE in asks no wrong-group question; a pool they do not asks', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    const asked = []; window.confirm = m => { asked.push(m); return true; }; window.alert = () => {};
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '', to: '' }]; nv.irCallPools = [];
+    nav('ir-builder', document.querySelector('.snav-item[data-pg="ir-builder"]'));
+    renderIRBuilder();
+    const add = (grp, date) => {
+      document.getElementById('ird-phys').value = '26388'; document.getElementById('ird-date').value = date;
+      document.getElementById('ird-ctype').value = 'daily'; document.getElementById('ird-grp').value = grp;
+      asked.length = 0; addIRCallManual();
+      return { asked: asked.filter(m => /is in North group/.test(m)).length, made: S.irCalls.some(c => c.physId === 26388 && c.date === date && c.irGroup === grp) };
+    };
+    return { west: add('Western', '2027-03-09'), south: add('South', '2027-03-16') };
+  }, FN);
+  expect(r.west).toEqual({ asked: 0, made: true });
+  expect(r.south).toEqual({ asked: 1, made: true });
+});
+
+test('a manual call for someone whose rows give no call FTE that year asks first', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    const asked = []; window.confirm = m => { asked.push(m); return false; };
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'North', fte: 1, from: '2028-01-01', to: '' }];        // call FTE only from 2028
+    const a2027 = _confirmIrCallMax(nv, 'daily', '2027-03-09'), n2027 = asked.length;
+    const a2028 = _confirmIrCallMax(nv, 'daily', '2028-03-09');
+    const legacy = _confirmIrCallMax(S.physicians.find(p => p.id === 103840), 'daily', '2026-03-10');   // starts 2027: not asked here
+    return { a2027, n2027, msg: asked[0] || '', a2028, legacy, total: asked.length };
+  }, FN);
+  expect(r.a2027).toBe(false);
+  expect(r.n2027).toBe(1);
+  expect(r.msg).toContain('has no call FTE in 2027');
+  expect(r.a2028).toBe(true);
+  expect(r.legacy).toBe(true);
+  expect(r.total).toBe(1);
+});
+
+// ── (k) The own-pool weekday limit, date by date ─────────────────────────────────────────────────────────
+test('switch on: the weekday limit counts a pool\'s slots only on dates the physician has call FTE there, and a partial build is paced by it', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: true });
+    // Nash: North 0.5 in January–June, Western 0.5 from July (Western otherwise has no members).
+    const p = S.physicians.find(x => x.id === 26389);
+    p.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }];
+    const west = _irYearSlots('daily', 2027, 'Western'), north = _irYearSlots('daily', 2027, 'North');
+    const sh = _irOwnPoolShares(2027)[26389], sh6 = _irOwnPoolShares(2027, '2027-06-30')[26389];
+    // the North share worked out date by date: 0.5 ÷ (North's call FTE on staff that date), Jan–Jun
+    const others = S.physicians.filter(x => x.irGroup === 'North' && x.id !== 26389 && x.irFte > 0);
+    const expectNorth = north.filter(d => d <= '2027-06-30').reduce((s, d) => s + 0.5 / (0.5 + others.reduce((t, x) => t + (_physStartedBy(x, d) ? x.irFte : 0), 0)), 0);
+    const mx = _irGroupCallMax([p], 'daily', north, '2027-01-01', '2027-06-30', 2027, 'North')[26389], limit = _irCallMaxYear(p, 'daily', 2027);
+    // Two members (Nash's rows gone): A has Western 1.0 all year; B has North 1.0 in Jan–Jun and Western 1.0 from July.
+    delete p.irCallFte;
+    const A = S.physicians.find(x => x.id === 106061), B = S.physicians.find(x => x.id === 106062);
+    A.irCallFte = [{ group: 'Western', fte: 1, from: '', to: '' }];
+    B.irCallFte = [{ group: 'North', fte: 1, from: '', to: '2027-06-30' }, { group: 'Western', fte: 1, from: '2027-07-01', to: '' }];
+    const t = _irOwnPoolShares(2027);
+    const wH1 = west.filter(d => d <= '2027-06-30').length, wH2 = west.length - wH1;
+    return { westernShare: sh.byGroup.Western, westernSlotsWithFte: west.filter(d => d >= '2027-07-01').length, northShare: sh.byGroup.North, expectNorth,
+      limit, total: sh.total, upToJune: sh6.total, pace: mx.pace, max: mx.max,
+      aWest: t[106061].byGroup.Western, bWest: t[106062].byGroup.Western, wH1, wH2 };
+  }, FN);
+  expect(r.westernShare).toBeCloseTo(r.westernSlotsWithFte, 9);           // every Western weekday from July: his alone
+  expect(r.northShare).toBeCloseTo(r.expectNorth, 6);
+  expect(r.limit).toBe(Math.ceil(r.total - 1e-9));
+  expect(r.max).toBe(r.limit);
+  expect(r.upToJune).toBeCloseTo(r.northShare, 9);                         // no Western share before July
+  expect(r.pace).toBe(Math.min(r.limit, Math.ceil(r.limit * r.upToJune / r.total - 1e-9)));
+  expect(r.pace).toBeLessThan(r.limit / 2);                               // a Jan–Jun build cannot spend the Western half
+  expect(r.aWest).toBeCloseTo(r.wH1 + r.wH2 / 2, 9);                       // A alone in H1, halves in H2
+  expect(r.bWest).toBeCloseTo(r.wH2 / 2, 9);
+});
+
+test('switch on: a pool with less than 1.0 call FTE in all says so in the summary — its weekdays fall to that call FTE, as the rule sets it', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: true });
+    const none = S.physicians.filter(p => _irCallPhys(p)).filter(p => _callFteSummary(p, 2027).notes.length).map(p => p.id);
+    const p = S.physicians.find(x => x.id === 26389);
+    p.irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
+    const s = _callFteSummary(p, 2027), west = _irYearSlots('daily', 2027, 'Western').length, sh = _irOwnPoolShares(2027)[26389];
+    const full = _callFteSummary(p, 2027, [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 1, from: '', to: '' }]);
+    S.cfg.irDailyOwnPool = false;
+    const off = _callFteSummary(p, 2027);
+    return { none, notes: s.notes, text: s.text, west, westShare: sh.byGroup.Western, limit: _irOwnPoolLimit(p, 2027), total: sh.total, full: full.notes, off: off.notes };
+  }, FN);
+  expect(r.none).toEqual([]);                                             // the practice as it is: no pool short of 1.0
+  expect(r.westShare).toBeCloseTo(r.west, 9);                             // the owner's rule, unchanged: Western's weekdays are his
+  expect(r.limit).toBe(Math.ceil(r.total - 1e-9));
+  expect(r.notes).toEqual([`2027: Western has less than 1.0 call FTE in all on ${r.west} weekdays (as little as 0.25) — its weekday call on those days is shared by that call FTE alone, so this physician's share of Western is ${r.west} weekday calls.`]);
+  expect(r.full).toEqual([]);                                             // 1.0 in Western: nothing to say
+  expect(r.off).toEqual([]);                                              // switch off: the Settings maximum, nothing to say
+});
+
+// ── (l) Rebalance with call FTE in two pools ─────────────────────────────────────────────────────────────
+test('Rebalance counts a second call-FTE pool\'s calls as the physician\'s own, not as cover, and in the year count', async ({ page }) => {
+  test.setTimeout(180_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)(), rb = new Function('return ' + FN.rebal)();
+    b({ ownPool: false });
+    S.holidayDefs.forEach((h, i) => { h.id = 5000 + i; });
+    const nv = S.physicians.find(p => p.id === 26388);
+    nv.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'South', fte: 0.5, from: '', to: '' }]; nv.irCallPools = [];
+    await pv('year', 'both'); await ap();
+    rb('H1', 'both');
+    const inH1 = d => d >= '2027-01-01' && d <= '2027-06-30';
+    const mine = _irrPlan.daily.filter(a => a.physId === 26388);
+    const year = S.irCalls.filter(c => c.physId === 26388 && c.callType === 'daily' && c.date.startsWith('2027') && !inH1(c.date) && !_isHolidaySyncedCall(c)).length + mine.length;
+    const cell = id => (document.getElementById(id) || {}).textContent;
+    const first = { dn: cell('irrd-dn-26388'), dy: cell('irrd-dy-26388') };
+    _irrUpdateDistribution();                                              // the live table (checkboxes) counts the same way
+    return { groups: [...new Set(mine.map(a => a.irGroup))].sort(), cover: mine.filter(a => a.stage2).length, n: mine.length, year,
+      first, live: { dn: cell('irrd-dn-26388'), dy: cell('irrd-dy-26388') } };
+  }, FN);
+  expect(r.groups).toEqual(['North', 'South']);
+  expect(r.cover).toBe(0);
+  for (const c of [r.first, r.live]) {
+    expect(c.dn).not.toMatch(/other/);
+    expect(c.dn).toMatch(new RegExp('^' + r.n + '(\\D|$)'));
+    expect(c.dy).toBe(`${r.year} / 30`);
+  }
+});
+
+// ── (m) Remove → Reassign onto a group the physician already has rows in ─────────────────────────────────
+test('Remove → Reassign onto a group the physician already has rows in merges the rows, so the profile still saves', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    window.confirm = () => true; window.alert = () => {};
+    S.irGroups = ['North', 'South', 'Western', 'Eastern'];
+    const nv = S.physicians.find(p => p.id === 26388), ns = S.physicians.find(p => p.id === 26389);
+    nv.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '', to: '' }];
+    ns.irCallFte = [{ group: 'South', fte: 0.25, from: '', to: '' }, { group: 'North', fte: 0.5, from: '', to: '2027-06-30' }, { group: 'Western', fte: 0.5, from: '2027-04-01', to: '' }];
+    const on0 = d => ['North', 'Western'].reduce((s, g) => s + _callFteOn(ns, g, d), 0);
+    const before = ['2027-02-01', '2027-05-01', '2027-08-01'].map(on0);
+    _doRemoveIRGroup('Western', 'reassign', 'North');
+    const out = { groups: getIRGroups(), nv: JSON.parse(JSON.stringify(nv.irCallFte)), ns: JSON.parse(JSON.stringify(ns.irCallFte)),
+      errors: _callFteValidate(nv.irCallFte).errors.concat(_callFteValidate(ns.irCallFte).errors),
+      before, after: ['2027-02-01', '2027-05-01', '2027-08-01'].map(d => _callFteOn(ns, 'North', d)) };
+    editPhys(26388);
+    document.getElementById('p-first').value = 'Renamed';
+    _saveEditPhys(26388);
+    out.first = nv.first;
+    return out;
+  }, FN);
+  expect(r.groups).not.toContain('Western');
+  expect(r.nv).toEqual([{ group: 'North', fte: 1, from: '', to: '' }]);
+  expect(r.ns).toEqual([
+    { group: 'South', fte: 0.25, from: '', to: '' },
+    { group: 'North', fte: 0.5, from: '', to: '2027-03-31' },
+    { group: 'North', fte: 1, from: '2027-04-01', to: '2027-06-30' },
+    { group: 'North', fte: 0.5, from: '2027-07-01', to: '' },
+  ]);
+  expect(r.errors).toEqual([]);
+  expect(r.after).toEqual(r.before);                                      // the same call FTE on every date
+  expect(r.first).toBe('Renamed');
+});
+
+// ── (n) The FTE Monitor's call line ──────────────────────────────────────────────────────────────────────
+test('FTE Monitor: the call FTE line shows only when the rows make it differ from the IR FTE', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({ ownPool: false });
+    const nv = S.physicians.find(p => p.id === 26388), ns = S.physicians.find(p => p.id === 26389);
+    nv.irCallFte = [{ group: 'North', fte: 1, from: '', to: '' }];                        // = the IR FTE in the IR group
+    ns.irCallFte = [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 0.5, from: '', to: '' }];
+    return { same: _cfteFteCell(nv, 2027), differs: _cfteFteCell(ns, 2027), none: _cfteFteCell(S.physicians.find(p => p.id === 26391), 2027) };
+  }, FN);
+  expect(r.same).toBe('1');
+  expect(r.none).toBe('1');
+  expect(r.differs).toMatch(/^1<div[^>]*>call 1\.00<\/div>$/);
+});
+
+// rs-v141's numbers for the live-shaped practice (the same probe run in a clean rs-v141 worktree).
+const REF_V141 = {
+  year: {"n":491,"planHash":"f2527bde","gaps":5,"gapHash":"778ff1e9","limHash":"2ef5fdab","pools":[{"group":"North","members":7,"covered":{"daily":9,"weekend":1},"open":{"daily":4,"weekend":1},"why":{"weekend":{"maxed":1},"daily":{"maxed":4}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":1,"weekend":1},"open":{"daily":200,"weekend":52},"why":{"weekend":{"maxed":52},"daily":{"maxed":200}},"listed":true}],"openOf":{"North":{"daily":4,"weekend":1},"South":{"daily":0,"weekend":0},"Western":{"daily":200,"weekend":52}}},
+  h1: {"n":250,"planHash":"4d19e1d0","gaps":1,"gapHash":"f5c2a484","limHash":"e1fd1bcb","pools":[{"group":"North","members":7,"covered":{"daily":4,"weekend":0},"open":{"daily":1,"weekend":0},"why":{"weekend":{},"daily":{"maxed":1}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":2,"weekend":1},"open":{"daily":98,"weekend":25},"why":{"weekend":{"kept":25},"daily":{"maxed":98}},"listed":true}],"openOf":{"North":{"daily":1,"weekend":0},"South":{"daily":0,"weekend":0},"Western":{"daily":98,"weekend":25}}},
+  mar: {"n":48,"planHash":"bff8fdbf","gaps":0,"gapHash":"811c9dc5","limHash":"034834da","pools":[{"group":"North","members":7,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":2,"weekend":0},"open":{"daily":17,"weekend":4},"why":{"weekend":{"kept":4},"daily":{"kept":17}},"listed":true}],"openOf":{"North":{"daily":0,"weekend":0},"South":{"daily":0,"weekend":0},"Western":{"daily":17,"weekend":4}}},
+  limTable: {
+    200: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
+    201: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
+    203: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
+    205: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
+    206: [15,15,15,12.767349,12.767349,13,4,4,4,2.937257,2.948718,3],
+    207: [15,15,15,12.767349,12.767349,13,4,4,4,2.937257,2.948718,3],
+    26386: [23,23,23,24.12,23,23,5,5,5,5.52,5,5],
+    26388: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
+    26389: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
+    26391: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
+    26392: [15,15,15,16.08,15,15,4,4,4,3.68,4,4],
+    26500: [6,6,6,5.10694,5.10694,6,1,1,1,1.174903,1,1],
+    103840: [20,20,20,17.150171,17.150171,18,5,5,5,3.703498,3.717949,4],
+    106061: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
+    106062: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
+    106404: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
+    106405: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
+  },
+  other: "f02c6d50",
+  rH1: {"n":246,"hash":"3cbd80f0","limHash":"6482d3bb","failed":15,"swaps":14},
+  rH2: {"n":246,"hash":"51efb192","limHash":"4cf0f57c","failed":1,"swaps":3},
+};

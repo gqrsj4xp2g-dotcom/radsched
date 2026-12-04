@@ -1,4 +1,6 @@
 // IR call limits (rs-v128) — the edges an independent review found.
+// (These practices run with the Settings switch "weekday call within the own pool" OFF —
+// cfg.irDailyOwnPool: false — as they test the weekday maximum and weekday cover; call-fte.spec.js covers the switch.)
 //
 // ir-call-limits.spec.js covers the rules themselves. These cover the ways
 // around them: a preview applied after the schedule changed, rebalancer rows
@@ -17,7 +19,7 @@ function resetPractice(phys, cfg) {
   }, extra || {}));
   S.irCalls = []; S.vacations = []; S.holidays = []; S.holidayDefs = []; S.irShifts = []; S.drShifts = []; S.weekendCalls = []; S.natLangRules = [];
   S.tumorBoards = []; S.clinics = [];
-  S.cfg = Object.assign({}, S.cfg, { irDailyMaxYr: cfg.irDailyMax, irWkndMaxYr: cfg.irWkndMax, irDailyMax: cfg.irDailyMax, irMax: cfg.irDailyMax, irWkndMax: cfg.irWkndMax });
+  S.cfg = Object.assign({}, S.cfg, { irDailyOwnPool: false, irDailyMaxYr: cfg.irDailyMax, irWkndMaxYr: cfg.irWkndMax, irDailyMax: cfg.irDailyMax, irMax: cfg.irDailyMax, irWkndMax: cfg.irWkndMax });
   _isRestoring = false;
   if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
 }
@@ -282,7 +284,7 @@ test('a maximum that is already high enough is not blamed for slots the yearly p
 
 test('a typo in a maximum field does not remove the maximum; a cleared DR weekend cap is stored, not deleted', async ({ page }) => {
   await page.evaluate(() => {
-    S.cfg = Object.assign({}, S.cfg, { irDailyMaxYr: 31, irWkndMaxYr: 8, irDailyMax: 31, irMax: 31, irWkndMax: 8, wkndYearCapBase: 7.5, wkMax: 4 });
+    S.cfg = Object.assign({}, S.cfg, { irDailyOwnPool: false, irDailyMaxYr: 31, irWkndMaxYr: 8, irDailyMax: 31, irMax: 31, irWkndMax: 8, wkndYearCapBase: 7.5, wkMax: 4 });
     nav('settings', document.querySelector('.snav-item[data-pg="settings"]'));
   });
   const daily = page.locator('#cfg-ir-daily');
