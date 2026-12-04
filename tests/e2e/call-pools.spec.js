@@ -19,7 +19,8 @@ const { test, expect } = require('@playwright/test');
 const { openApp, launchSyntheticUser } = require('./helpers');
 
 // Runs in the page. phys: [{id, last, fte, group, prim, pools, start}]
-function buildPractice({ maxD = 45, maxW = 52, groups, sites, phys }) {
+// offDays (rs-v144): [[name, date]] — holidays this practice DEFINES, with holiday call for every pool (see OFF_2027).
+function buildPractice({ maxD = 45, maxW = 52, groups, sites, phys, offDays }) {
   _isRestoring = true;
   S.irGroups = groups.slice();
   S.sites = sites.map(s => ({ name: s.name, irGroup: s.irGroup, irAnchors: [], irFillins: [] }));
@@ -29,6 +30,8 @@ function buildPractice({ maxD = 45, maxW = 52, groups, sites, phys }) {
     dayConditions: [], callDayRules: [], siteSeqRules: [], allowedSites: [],
   }, q.pools ? { irCallPools: q.pools.slice() } : {}, q.start ? { startDate: q.start } : {}));
   S.irCalls = []; S.vacations = []; S.holidays = []; S.holidayDefs = []; S.irShifts = []; S.drShifts = []; S.weekendCalls = [];
+  S.holidayDefs = (offDays || []).map(([name, date], i) => ({ id: 6000 + i, name, year: +date.slice(0, 4), dates: [date], drSlots: 0,
+    irSlotsByGroup: Object.fromEntries(groups.map(g => [g, 1])) }));
   S.natLangRules = []; S.tumorBoards = []; S.clinics = []; S.openShifts = [];
   S.irShiftSlots = {}; S.irShiftSlotLabels = {}; S.irSlots = {};
   S.nextId = 5000;
@@ -91,6 +94,14 @@ async function applyCalls() {
 }
 const FN = { build: buildPractice.toString(), preview: previewCalls.toString(), apply: applyCalls.toString() };
 
+// rs-v144 — until rs-v141 the "universal holiday" fallback kept four more weekdays of 2027 clear in a practice
+// with no holiday definitions: MLK Jr. Day, Presidents' Day, Veterans Day and Mon Jul 5 (Independence Day
+// observed). The fallback is now the six call holidays' own days: those four are regular call days unless the
+// practice DEFINES them (205 weekday call slots a pool, not 201). Three tests below are tuned to the old calendar
+// (how much room is left after a pool's own share; which Mondays a hand-built rotation lands on), so their practice
+// defines the four days — the calendar, and with it each plan, is exactly what it was. No assertion changed.
+const OFF_2027 = [['MLK Jr. Day', '2027-01-18'], ["Presidents' Day", '2027-02-15'], ['Independence Day (observed)', '2027-07-05'], ['Veterans Day', '2027-11-11']];
+
 // Practices
 const SITES = [{ name: 'AlphaSite', irGroup: 'Alpha' }, { name: 'BetaSite1', irGroup: 'Beta' }, { name: 'BetaSite2', irGroup: 'Beta' }, { name: 'GammaSite', irGroup: 'Gamma' }];
 const team = (group, n, fte, from, extra) => Array.from({ length: n }, (_, i) => Object.assign({ id: from + i, last: `${group}${i + 1}`, fte, group, prim: SITES.find(s => s.irGroup === group)?.name }, extra ? extra(i) : {}));
@@ -103,11 +114,11 @@ test.beforeEach(async ({ page }) => {
 test('a short pool is covered by volunteers from another pool, spread evenly by the room they have left', async ({ page }) => {
   // Alpha: 4 × 1.0 FTE, maximum 45 → 180 of 204 weekday slots. Beta: 4 × 1.0 + 4 × 0.5 FTE, all list Alpha;
   // after Beta's own fair share (≈34 / 17) the full-timers have ≈11 calls of room, the half-timers ≈6.
-  const r = await page.evaluate(async ({ build, preview, SITES, phys }) => {
+  const r = await page.evaluate(async ({ build, preview, SITES, phys, OFF }) => {
     const b = new Function('return ' + build)(), pv = new Function('return ' + preview)();
-    b({ maxD: 45, groups: ['Alpha', 'Beta'], sites: SITES, phys });
+    b({ maxD: 45, groups: ['Alpha', 'Beta'], sites: SITES, phys, offDays: OFF });   // rs-v144: see OFF_2027
     return await pv('year', 'daily');
-  }, { ...FN, SITES, phys: [...team('Alpha', 4, 1, 1), ...team('Beta', 4, 1, 11, () => ({ pools: ['Alpha'] })), ...team('Beta', 4, 0.5, 15, i => ({ last: `BetaHalf${i + 1}`, pools: ['Alpha'] }))] });
+  }, { ...FN, SITES, OFF: OFF_2027, phys: [...team('Alpha', 4, 1, 1), ...team('Beta', 4, 1, 11, () => ({ pools: ['Alpha'] })), ...team('Beta', 4, 0.5, 15, i => ({ last: `BetaHalf${i + 1}`, pools: ['Alpha'] }))] });
 
   // Stage 1 leaves Alpha short; stage 2 covers it from Beta.
   const cover = r.pv.filter(a => a.cover);
@@ -451,21 +462,21 @@ test('month-by-month, half-year-then-monthly and semi-monthly builds: cover neve
 });
 
 test('building another pool on its own first keeps the volunteers\' own share free (a new member-less pool included)', async ({ page }) => {
-  const r = await page.evaluate(async ({ build, period, SITES, phys, OPEN_A, OPEN_D }) => {
+  const r = await page.evaluate(async ({ build, period, SITES, phys, OPEN_A, OPEN_D, OFF }) => {
     const b = new Function('return ' + build)(), bp = new Function('return ' + period)();
     const openA = new Function('return ' + OPEN_A), openD = new Function('return ' + OPEN_D);
-    b({ maxD: 52, maxW: 52, groups: ['Alpha', 'Beta'], sites: SITES, phys });
+    b({ maxD: 52, maxW: 52, groups: ['Alpha', 'Beta'], sites: SITES, phys, offDays: OFF });   // rs-v144: see OFF_2027
     const betaFirst = await bp('year', null, 'daily', 'Beta');
     await bp('year', null, 'daily', 'Alpha');
     const e = { alphaOpen: openA(), cover: betaFirst.pv.filter(a => a.cover).length, note: betaFirst.text };
     // The admin adds a new pool with no members and builds it alone; Alpha lists it.
-    b({ maxD: 52, maxW: 52, groups: ['Alpha', 'Beta', 'Delta'], sites: SITES, phys });
+    b({ maxD: 52, maxW: 52, groups: ['Alpha', 'Beta', 'Delta'], sites: SITES, phys, offDays: OFF });
     S.physicians.forEach(p => { if (p.irGroup === 'Alpha') p.irCallPools = ['Delta']; });
     const deltaFirst = await bp('year', null, 'daily', 'Delta');
     await bp('year', null, 'daily', 'Alpha');
     const g = { alphaOpen: openA(), deltaCovered: 204 - openD(), perVol: S.physicians.filter(p => p.irGroup === 'Alpha').map(p => deltaFirst.pv.filter(a => a.physId === p.id).length) };
     return { e, g };
-  }, { ...FN2, SITES, phys: TIGHT(), OPEN_A: openIn('Alpha', 'daily'), OPEN_D: openIn('Delta', 'daily') });
+  }, { ...FN2, SITES, OFF: OFF_2027, phys: TIGHT(), OPEN_A: openIn('Alpha', 'daily'), OPEN_D: openIn('Delta', 'daily') });
   expect(r.e.alphaOpen).toBe(0);
   expect(r.e.cover).toBeGreaterThan(0);
   expect(r.e.cover).toBeLessThanOrEqual(4);                       // one spare call each, no more
@@ -519,9 +530,9 @@ test('calls with a blank or removed group count as the holder\'s own, as before 
 });
 
 test('after a primary-group change one Rebalance → IR calls reaches what a second one would', async ({ page }) => {
-  const r = await page.evaluate(async ({ build, SITES, phys }) => {
+  const r = await page.evaluate(async ({ build, SITES, phys, OFF }) => {
     const b = new Function('return ' + build)();
-    b({ maxD: 100, maxW: 52, groups: ['Alpha', 'Beta'], sites: SITES, phys });
+    b({ maxD: 100, maxW: 52, groups: ['Alpha', 'Beta'], sites: SITES, phys, offDays: OFF });   // rs-v144: see OFF_2027
     // H1 by hand: Alpha cycles Alpha2..Alpha5; Beta cycles Beta1..Beta3. Five Tuesdays every Beta member is away —
     // Beta leaves them open — and Alpha1 holds the Alpha call the Monday before each.
     const H1 = d => d <= '2027-06-30', away = ['2027-02-02', '2027-03-02', '2027-03-30', '2027-04-27', '2027-05-25'];
@@ -549,7 +560,7 @@ test('after a primary-group change one Rebalance → IR calls reaches what a sec
     const b2b = mine.some((d, i) => i && _daysBetween(mine[i - 1], d) <= 1);
     const second = await rebal();
     return { first, betaOpen, b2b, second };
-  }, { ...FN, SITES, phys: [...team('Alpha', 5, 1, 1), ...team('Beta', 3, 1, 11)] });
+  }, { ...FN, SITES, OFF: OFF_2027, phys: [...team('Alpha', 5, 1, 1), ...team('Beta', 3, 1, 11)] });
   expect(r.first).toBeGreaterThan(0);
   expect(r.betaOpen).toBe(0);           // Alpha hands Alpha1's Monday calls back, so Alpha1 takes the Tuesdays
   expect(r.b2b).toBe(false);

@@ -166,7 +166,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 // ── (a) No rows, switch off: everything is exactly what rs-v141 gives ─────────────────────────────────────
-test('no-rows identity: with no call-FTE rows and the switch off, plans, limits and shares are rs-v141\'s', async ({ page }) => {
+test('no-rows identity: with no call-FTE rows and the switch off, plans, limits and shares are those of the build without call FTE', async ({ page }) => {
   test.setTimeout(240_000);
   const r = await page.evaluate(async FN => {
     const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), on = new Function('return ' + FN.other)(),
@@ -931,7 +931,7 @@ test('switch on: the weekday fair share shown for each physician rounds up to th
     expect(+x.max.split(' / ')[1], x.last).toBe(x.lim);
   }
   const starr = r.year.find(x => x.id === 103840);
-  expect(starr.shown).toBe('16.5');
+  expect(starr.shown).toBe('16.6');   // 16.5 before the rs-v144 holiday fixes (a weekday holiday is holiday call only for the pools it staffs)
   expect(starr.max).toBe('17 / 17');
   for (const x of r.h1) expect(x.shown, x.last).toBe(x.own.toFixed(1));      // a half-year build: the share of January–June
 });
@@ -996,31 +996,16 @@ test('switch on: the Auto-Assign preview describes the own-pool weekday rule —
   if (/left open rather than assign anyone past a limit/.test(r.off)) expect(r.off).toContain('or more than the Settings maximum for the year (30 weekday / 7 weekend per 1.0 FTE per year, × their FTE × the part of the year they are on staff).');
 });
 
-// rs-v141's numbers for the live-shaped practice (the same probe run in a clean rs-v141 worktree).
+// The numbers of the build WITHOUT call FTE for the live-shaped practice: rs-v141 with the rs-v144 holiday fixes
+// (a weekday holiday is holiday call only for the pools it gives a slot; regular weekends exclude the group's
+// holiday weekends). Checked 2026-12-04: the same probe in a worktree of rs-v141 + those fixes (no call-FTE
+// code at all) gives exactly this. With no rows and the switch off, call FTE changes nothing.
 const REF_V141 = {
-  year: {"n":491,"planHash":"f2527bde","gaps":5,"gapHash":"778ff1e9","limHash":"2ef5fdab","pools":[{"group":"North","members":7,"covered":{"daily":9,"weekend":1},"open":{"daily":4,"weekend":1},"why":{"weekend":{"maxed":1},"daily":{"maxed":4}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":1,"weekend":1},"open":{"daily":200,"weekend":52},"why":{"weekend":{"maxed":52},"daily":{"maxed":200}},"listed":true}],"openOf":{"North":{"daily":4,"weekend":1},"South":{"daily":0,"weekend":0},"Western":{"daily":200,"weekend":52}}},
-  h1: {"n":250,"planHash":"4d19e1d0","gaps":1,"gapHash":"f5c2a484","limHash":"e1fd1bcb","pools":[{"group":"North","members":7,"covered":{"daily":4,"weekend":0},"open":{"daily":1,"weekend":0},"why":{"weekend":{},"daily":{"maxed":1}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":2,"weekend":1},"open":{"daily":98,"weekend":25},"why":{"weekend":{"kept":25},"daily":{"maxed":98}},"listed":true}],"openOf":{"North":{"daily":1,"weekend":0},"South":{"daily":0,"weekend":0},"Western":{"daily":98,"weekend":25}}},
-  mar: {"n":48,"planHash":"bff8fdbf","gaps":0,"gapHash":"811c9dc5","limHash":"034834da","pools":[{"group":"North","members":7,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":2,"weekend":0},"open":{"daily":17,"weekend":4},"why":{"weekend":{"kept":4},"daily":{"kept":17}},"listed":true}],"openOf":{"North":{"daily":0,"weekend":0},"South":{"daily":0,"weekend":0},"Western":{"daily":17,"weekend":4}}},
-  limTable: {
-    200: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
-    201: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
-    203: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
-    205: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
-    206: [15,15,15,12.767349,12.767349,13,4,4,4,2.937257,2.948718,3],
-    207: [15,15,15,12.767349,12.767349,13,4,4,4,2.937257,2.948718,3],
-    26386: [23,23,23,24.12,23,23,5,5,5,5.52,5,5],
-    26388: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
-    26389: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
-    26391: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
-    26392: [15,15,15,16.08,15,15,4,4,4,3.68,4,4],
-    26500: [6,6,6,5.10694,5.10694,6,1,1,1,1.174903,1,1],
-    103840: [20,20,20,17.150171,17.150171,18,5,5,5,3.703498,3.717949,4],
-    106061: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
-    106062: [30,30,30,32.16,30,30,7,7,7,7.36,7,7],
-    106404: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
-    106405: [30,30,30,25.534699,25.534699,26,7,7,7,5.874514,5.897436,6],
-  },
-  other: "f02c6d50",
-  rH1: {"n":246,"hash":"3cbd80f0","limHash":"6482d3bb","failed":15,"swaps":14},
-  rH2: {"n":246,"hash":"51efb192","limHash":"4cf0f57c","failed":1,"swaps":3},
+  year: {"n":492,"planHash":"4dd28e08","gaps":10,"gapHash":"db5a14f1","limHash":"10c820f4","pools":[{"group":"North","members":7,"covered":{"daily":8,"weekend":0},"open":{"daily":8,"weekend":2},"why":{"weekend":{"maxed":2},"daily":{"maxed":8}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":0,"weekend":2},"open":{"daily":208,"weekend":51},"why":{"weekend":{"maxed":51},"daily":{"maxed":208}},"listed":true}],"openOf":{"North":{"daily":8,"weekend":2},"South":{"daily":0,"weekend":0},"Western":{"daily":208,"weekend":51}}},
+  h1: {"n":251,"planHash":"87617505","gaps":3,"gapHash":"f5d26d68","limHash":"f01003b9","pools":[{"group":"North","members":7,"covered":{"daily":4,"weekend":0},"open":{"daily":3,"weekend":0},"why":{"weekend":{},"daily":{"maxed":3}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":1,"weekend":1},"open":{"daily":102,"weekend":25},"why":{"weekend":{"kept":25},"daily":{"maxed":102}},"listed":true}],"openOf":{"North":{"daily":3,"weekend":0},"South":{"daily":0,"weekend":0},"Western":{"daily":102,"weekend":25}}},
+  mar: {"n":50,"planHash":"e2cacae4","gaps":0,"gapHash":"811c9dc5","limHash":"c0a2eee2","pools":[{"group":"North","members":7,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"South","members":10,"covered":{"daily":0,"weekend":0},"open":{"daily":0,"weekend":0},"why":{"weekend":{},"daily":{}},"listed":true},{"group":"Western","members":0,"covered":{"daily":4,"weekend":0},"open":{"daily":15,"weekend":4},"why":{"weekend":{"kept":4},"daily":{"kept":15}},"listed":true}],"openOf":{"North":{"daily":0,"weekend":0},"South":{"daily":0,"weekend":0},"Western":{"daily":15,"weekend":4}}},
+  limTable: {"200":[30,30,30,25.932203,25.932203,26,7,7,7,5.874514,5.897436,6],"201":[30,30,30,25.932203,25.932203,26,7,7,7,5.874514,5.897436,6],"203":[30,30,30,25.932203,25.932203,26,7,7,7,5.874514,5.897436,6],"205":[30,30,30,25.932203,25.932203,26,7,7,7,5.874514,5.897436,6],"206":[15,15,15,12.966102,12.966102,13,4,4,4,2.937257,2.948718,3],"207":[15,15,15,12.966102,12.966102,13,4,4,4,2.937257,2.948718,3],"26386":[23,23,23,24.48,23,23,5,5,5,5.52,5,5],"26388":[30,30,30,32.64,30,30,7,7,7,7.36,7,7],"26389":[30,30,30,32.64,30,30,7,7,7,7.36,7,7],"26391":[30,30,30,32.64,30,30,7,7,7,7.36,7,7],"26392":[15,15,15,16.32,15,15,4,4,4,3.68,4,4],"26500":[6,6,6,5.186441,5.186441,6,1,1,1,1.174903,1,1],"103840":[20,20,20,17.288136,17.288136,18,5,5,5,3.703498,3.717949,4],"106061":[30,30,30,32.64,30,30,7,7,7,7.36,7,7],"106062":[30,30,30,32.64,30,30,7,7,7,7.36,7,7],"106404":[30,30,30,25.932203,25.932203,26,7,7,7,5.874514,5.897436,6],"106405":[30,30,30,25.932203,25.932203,26,7,7,7,5.874514,5.897436,6]},
+  other: "b0bc3e4f",
+  rH1: {"n":251,"hash":"e31a7962","limHash":"0f014031","failed":17,"swaps":13},
+  rH2: {"n":241,"hash":"a0b374d6","limHash":"9313df08","failed":7,"swaps":4}
 };

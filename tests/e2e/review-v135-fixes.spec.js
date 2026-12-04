@@ -423,6 +423,10 @@ test('A per-site "max days in a row" cap only blocks a shift at its own site', a
 
 // rs-v135 (live, Vercel) on the practice below: Feb 2027, 19 weekdays × 4 slots. (The GitHub Pages mirror,
 // whose managed blocks are regenerated from older src/parts, gives a different plan here — rs-v135's mirror too.)
+// rs-v144: the practice DEFINES Presidents' Day (Mon Feb 15) below. rs-v135 kept that day clear through the
+// "universal holiday" fallback; the fallback is now the six call holidays' own days, and any other day is a
+// working day unless the practice defines it. With the definition the month is the 19 weekdays the pinned
+// rs-v135 plan was made for, so the plan is still compared byte for byte.
 const EXPECT_MCF = { n: 76, hash: '5a3bb185' };
 test('MCF builder: the fast solver gives the same plan as the original one (fixed small case)', async ({ page }) => {
   const r = await page.evaluate(async lib => {
@@ -438,6 +442,7 @@ test('MCF builder: the fast solver gives the same plan as the original one (fixe
     S.physicians[2].siteSeqRules = [{ site: 'STFS', slotLabel: 'STFS1', minRest: 1 }];
     S.irCalls = ['2027-02-03', '2027-02-10', '2027-02-17'].map((d, i) => ({ id: 800 + i, physId: 5, date: d, callType: 'daily', irGroup: 'South', site: '', notes: 'Auto' }));
     S.vacations = [{ id: 900, physId: 1, start: '2027-02-08', end: '2027-02-12', type: 'Vacation' }];
+    S.holidayDefs = [{ id: 950, name: "Presidents' Day", year: 2027, dates: ['2027-02-15'], drSlots: 0, irSlotsByGroup: {} }];   // rs-v144: see EXPECT_MCF
     S.cfg = Object.assign({}, S.cfg, { useSolver: 'mcf', anchorPct: 80 });
     L.done();
     const sig = pv => pv.map(a => [a.physId, a.date, a.site, a.slotLabel || '', a.shift, a.notes || ''].join('|')).sort().join('\n');

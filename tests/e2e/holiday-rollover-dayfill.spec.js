@@ -41,9 +41,13 @@ test('Holiday Call: a 2027 holiday assigned with the Year box on 2026 is filed u
     document.getElementById('hol-name').value = 'thanksgiving';
     addHoliday(); await wait(50);
     const h = S.holidays[S.holidays.length - 1] || {};
-    return { n: S.holidays.length, year: h.year, name: h.name, box: document.getElementById('hol-yr').value };
+    return { n: S.holidays.length, year: h.year, name: h.name, box: document.getElementById('hol-yr').value,
+      rows: S.holidays.map(x => `${x.date}:${x.name}:${x.year}`).sort() };
   });
-  expect(r.n).toBe(1);
+  // rs-v144: the form assigns the WHOLE block of the definition the date belongs to (it wrote the one date
+  // typed, so this expected 1 row). Both days of "Thanksgiving" 2027 are filed under 2027.
+  expect(r.n).toBe(2);
+  expect(r.rows).toEqual(['2027-11-25:Thanksgiving:2027', '2027-11-26:Thanksgiving:2027']);
   expect(r.year).toBe(2027);                 // the definition holding 2027-11-25, not the box's 2026
   expect(r.name).toBe('Thanksgiving');       // the definition's spelling, so its slot count links
   expect(r.box).toBe('2027');                // the box follows the season just used
@@ -181,7 +185,9 @@ test('Greedy builder: a shift placed by relaxing a sequence rule says so', async
     return { n: rows.length, relaxed: rows.filter(a => a.notes === 'Auto (sequence rule relaxed)').length,
       header: /rule relaxed/.test(document.body.innerText) };
   });
-  expect(r.n).toBe(19);                // every weekday slot (Presidents' Day off): nobody else can cover
+  // rs-v144: 20, was 19. Presidents' Day (Mon Feb 15, 2027) is a regular working day unless the practice defines it:
+  // the "universal holiday" fallback is the six call holidays' own days now, and this practice defines no holiday.
+  expect(r.n).toBe(20);                // every weekday slot: nobody else can cover
   expect(r.relaxed).toBeGreaterThan(0);  // was labelled plain 'Auto'
   expect(r.header).toBe(true);           // the preview summary counts them
 });

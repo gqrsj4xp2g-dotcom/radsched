@@ -275,7 +275,9 @@ test('Deleting a holiday assignment leaves an audit entry', async ({ page }) => 
   }, { BUILD });
   expect(r.left).toBe(0);
   expect(r.call).toBe(0);
-  expect(r.audit).toEqual([{ id: 106058, name: 'Thanksgiving', year: 2027, date: '2027-11-25', physId: 103840, group: 'IR-South' }]);
+  // rs-v144: ✕ acts on the holder's whole block by default, so the audit entry also names every assignment and
+  // date that went and the scope (here the block is this one Thursday row).
+  expect(r.audit).toEqual([{ id: 106058, ids: [106058], name: 'Thanksgiving', year: 2027, date: '2027-11-25', dates: ['2027-11-25'], physId: 103840, group: 'IR-South', scope: 'one date' }]);
 });
 
 // Runs in the page: Holiday Call → Auto-Assign for one year and pool; returns what was drawn.

@@ -77,7 +77,9 @@ for (const solver of ['mcf', 'greedy']) {
       const perDay = {}; rows.forEach(a => { const k = a.physId + '|' + a.date; perDay[k] = (perDay[k] || 0) + 1; });
       return { n: rows.length, chsA: rows.filter(a => a.physId === 1).length, run: lr(rows, 1), doubles: Object.values(perDay).filter(v => v > 1).length };
     }, { ...FN, solver });
-    expect(r.n).toBe(76);                                       // every slot: 19 weekdays (Presidents' Day off) × 4, five physicians
+    // rs-v144: 80, was 76. Presidents' Day (Mon Feb 15, 2027) is a regular working day unless the practice defines it:
+    // the "universal holiday" fallback is the six call holidays' own days now, and this practice defines no holiday.
+    expect(r.n).toBe(80);                                       // every slot: 20 weekdays × 4, five physicians
     expect(r.doubles).toBe(0);
     expect(r.chsA).toBeGreaterThan(8);
     expect(r.run).toBeLessThanOrEqual(2);                       // was: 3-5 days in a row (the rule only saw saved shifts)

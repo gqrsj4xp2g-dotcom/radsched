@@ -696,7 +696,12 @@ test('a block with a hole is shown by its real dates, never as first → last', 
   expect(r.datesUntouched).toBe(true);
   expect(r.xlsDates.length).toBeGreaterThan(0);
   r.xlsDates.forEach(d => expect(d).toBe('2027-11-25 + 2027-11-27 – 2027-11-28'));        // was "2027-11-25 – 2027-11-28"
-  expect(r.allCall.find(row => row[3] === 'DR holiday call')).toEqual(['2027-11-25', '2027-11-28', 'Thu + Sat–Sun', 'DR holiday call']);
+  // rs-v144 (audit F22): updated on purpose. The All Call workbook no longer writes a block with a hole as ONE row
+  // From Thu To Sun with the hole only in the free-text "Days" cell — the From–To range took in Fri Nov 26, a regular
+  // day nobody holds. It is one row per run of consecutive days now, so From and To are real dates. This asserted
+  // ['2027-11-25', '2027-11-28', 'Thu + Sat–Sun', 'DR holiday call'].
+  expect([...new Set(r.allCall.filter(row => row[3] === 'DR holiday call').map(row => row.join(' | ')))].sort())
+    .toEqual(['2027-11-25 | 2027-11-25 | Thu | DR holiday call', '2027-11-27 | 2027-11-28 | Sat–Sun | DR holiday call']);
 });
 
 test('the Year of a New Year\'s holiday is the year that is ending wherever the app derives or defaults one @today=2027-12-28', async ({ page }) => {

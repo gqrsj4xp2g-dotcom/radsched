@@ -125,9 +125,13 @@ test('the coverage-gap banner writes an audit row only when the set of gaps chan
 
   await page.evaluate(() => {                                         // the gaps change: a holiday nobody covers
     const ds = addDays(fmtDate(new Date()), 3);
-    S.holidays.push({ id: 990001, date: ds, name: 'E2E Holiday', year: +ds.slice(0, 4), physId: null, group: 'DR' });
+    // rs-v144: the banner takes its holiday dates from the DEFINITIONS (Holiday Call → Define Holidays) and judges
+    // each pool against its slots. It used to call a date a holiday when an assignment row sat on it, so this
+    // step pushed a bare row with no physician; a row with no definition behind it is not a holiday any more.
+    S.holidayDefs.push({ id: 990001, name: 'E2E Holiday', year: +ds.slice(0, 4), dates: [ds], drSlots: 1, irSlotsByGroup: {} });
     renderDash();
   });
+  expect(await page.evaluate(() => (S._coverageGaps || []).filter(g => g.kind === 'holiday').map(g => g.label))).toContain('E2E Holiday: holiday call is not held for DR');
   expect(await gapRows()).toBe(0);                                    // still within the hour of the last row
   await page.evaluate(() => { const real = Date.now; Date.now = () => real() + 2 * 3600 * 1000; renderDash(); renderDash(); });
   expect(await gapRows()).toBe(1);                                    // an hour later: the changed set is logged, once
