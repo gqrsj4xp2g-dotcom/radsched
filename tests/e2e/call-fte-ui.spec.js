@@ -8,7 +8,7 @@
 // rows (_callFteValidate): errors block with the rows marked, a total over 1.0 asks first. The Physicians list
 // shows the call-FTE summary when it differs from the IR FTE. Settings has the switch "Weekday call: each pool
 // covers its own weekdays, shared by call FTE" (cfg.irDailyOwnPool, absent = on); the weekday-maximum field
-// says it is not used while the switch is on.
+// says what it still does while the switch is on (holds a pool with less than 1.0 call FTE in all).
 //
 // Synthetic practice shaped like the live roster on 2026-12-03 (ids, FTEs, start dates); names are made up.
 // The clock is pinned to 2026-12-03, so "this year and next" are 2026 and 2027.
@@ -257,14 +257,15 @@ test('profile: removing every row returns to the empty state and the IR-FTE beha
   expect(await stored(page, 26388)).toBe('absent');
 });
 
-test('Settings: the weekday own-pool switch is on when absent, round-trips, and the weekday maximum says it is not used while on', async ({ page }) => {
+test('Settings: the weekday own-pool switch is on when absent, round-trips, and the weekday maximum says it then only holds a pool with less than 1.0 call FTE', async ({ page }) => {
   await build(page);                                               // cfg.irDailyOwnPool absent
   await page.evaluate(() => { nav('settings', document.querySelector('.snav-item[data-pg="settings"]')); renderSettings(); });
   const cb = page.locator('#cfg-ir-ownpool'), note = page.locator('#cfg-ir-daily-off');
   await expect(page.locator('#cfg-ir-ownpool-w')).toContainText('Weekday call: each pool covers its own weekdays, shared by call FTE');
   await expect(cb).toBeChecked();
   await expect(note).toBeVisible();
-  await expect(note).toContainText('Not used while');
+  await expect(note).toContainText('this maximum then only holds a pool with less than 1.0 call FTE in all');
+  expect(await page.locator('#cfg-ir-daily').evaluate(e => e.style.opacity)).toBe('');   // not dimmed: it is used
   expect(await page.evaluate(() => 'irDailyOwnPool' in S.cfg)).toBe(false);   // showing it writes nothing
 
   await cb.uncheck();

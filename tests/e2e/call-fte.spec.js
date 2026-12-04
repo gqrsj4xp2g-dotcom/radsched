@@ -244,7 +244,8 @@ test('rows by group and dates: North 0.5 Jan–Jun then Western 0.5 Jul–Dec �
     // the one limit is the date-by-date share of both pools; inside a pool the build splits that pool's slots by its
     // fair share (_irFairShares), so the cap per pool is the build's own (L.byGroup.North.cap), not a split of the limit
     return { north: d.filter(a => a.irGroup === 'North').map(a => a.date), west: d.filter(a => a.irGroup === 'Western').map(a => a.date),
-      limit: _irOwnPoolLimit(nv, 2027), shares: sh, northShareCap: L.byGroup.North.cap, westSlotsH2: _irYearSlots('daily', 2027, 'Western').filter(x => x >= '2027-07-01').length };
+      limit: _irOwnPoolLimit(nv, 2027), shares: sh, northShareCap: L.byGroup.North.cap, westSlotsH2: _irYearSlots('daily', 2027, 'Western').filter(x => x >= '2027-07-01').length,
+      westSlots: _irYearSlots('daily', 2027, 'Western').length };
   }, FN);
   expect(on.north.length).toBeGreaterThan(0);
   expect(on.west.length).toBeGreaterThan(0);
@@ -252,7 +253,10 @@ test('rows by group and dates: North 0.5 Jan–Jun then Western 0.5 Jul–Dec �
   expect(on.limit).toBe(Math.ceil(on.shares.byGroup.North + on.shares.byGroup.Western - 1e-9));
   expect(on.north.length + on.west.length).toBeLessThanOrEqual(on.limit);
   expect(on.north.length).toBeLessThanOrEqual(on.northShareCap);
-  expect(on.shares.byGroup.Western).toBeCloseTo(on.westSlotsH2, 9);        // date by date: Western only counts from July
+  // date by date: Western only counts from July — and Western has 0.5 call FTE in all, so it is held to the Settings
+  // weekday maximum (30) by that call FTE (rs-v147, the owner's rule for a thin pool): 0.5 × 30 for the part of the year
+  expect(on.shares.byGroup.Western).toBeCloseTo(0.5 * 30 * on.westSlotsH2 / on.westSlots, 9);
+  expect(on.west.length).toBeLessThanOrEqual(Math.ceil(0.5 * 30 * on.westSlotsH2 / on.westSlots - 1e-9));
 });
 
 test('Rebalance → IR calls follows the rows: each pool only in its months, one maximum over both', async ({ page }) => {
@@ -725,22 +729,24 @@ test('switch on: the weekday limit counts a pool\'s slots only on dates the phys
     B.irCallFte = [{ group: 'North', fte: 1, from: '', to: '2027-06-30' }, { group: 'Western', fte: 1, from: '2027-07-01', to: '' }];
     const t = _irOwnPoolShares(2027);
     const wH1 = west.filter(d => d <= '2027-06-30').length, wH2 = west.length - wH1;
-    return { westernShare: sh.byGroup.Western, westernSlotsWithFte: west.filter(d => d >= '2027-07-01').length, northShare: sh.byGroup.North, expectNorth,
+    return { westernShare: sh.byGroup.Western, westernSlotsWithFte: west.filter(d => d >= '2027-07-01').length, westSlots: west.length, northShare: sh.byGroup.North, expectNorth,
       limit, total: sh.total, upToJune: sh6.total, pace: mx.pace, max: mx.max,
       aWest: t[106061].byGroup.Western, bWest: t[106062].byGroup.Western, wH1, wH2 };
   }, FN);
-  expect(r.westernShare).toBeCloseTo(r.westernSlotsWithFte, 9);           // every Western weekday from July: his alone
+  // Western from July, at 0.5 with nobody else: a pool with less than 1.0 call FTE in all is held to the Settings
+  // weekday maximum (30) by that call FTE (rs-v147) — 0.5 × 30 × the part of the year (it was every Western weekday)
+  expect(r.westernShare).toBeCloseTo(0.5 * 30 * r.westernSlotsWithFte / r.westSlots, 9);
   expect(r.northShare).toBeCloseTo(r.expectNorth, 6);
   expect(r.limit).toBe(Math.ceil(r.total - 1e-9));
   expect(r.max).toBe(r.limit);
   expect(r.upToJune).toBeCloseTo(r.northShare, 9);                         // no Western share before July
   expect(r.pace).toBe(Math.min(r.limit, Math.ceil(r.limit * r.upToJune / r.total - 1e-9)));
-  expect(r.pace).toBeLessThan(r.limit / 2);                               // a Jan–Jun build cannot spend the Western half
+  expect(r.pace).toBeLessThan(r.limit);                                   // a Jan–Jun build cannot spend the Western part (from July)
   expect(r.aWest).toBeCloseTo(r.wH1 + r.wH2 / 2, 9);                       // A alone in H1, halves in H2
   expect(r.bWest).toBeCloseTo(r.wH2 / 2, 9);
 });
 
-test('switch on: a pool with less than 1.0 call FTE in all says so in the summary — its weekdays fall to that call FTE, as the rule sets it', async ({ page }) => {
+test('switch on: a pool with less than 1.0 call FTE in all is held to the Settings weekday maximum by call FTE (the owner, 2026-12-04), and the summary says so; no maximum set → shared by that call FTE alone', async ({ page }) => {
   const r = await page.evaluate(FN => {
     const b = new Function('return ' + FN.build)();
     b({ ownPool: true });
@@ -748,17 +754,219 @@ test('switch on: a pool with less than 1.0 call FTE in all says so in the summar
     const p = S.physicians.find(x => x.id === 26389);
     p.irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
     const s = _callFteSummary(p, 2027), west = _irYearSlots('daily', 2027, 'Western').length, sh = _irOwnPoolShares(2027)[26389];
+    // half a year at 0.25: half of 0.25 × the maximum
+    const half = _irOwnPoolSharesFor(p, [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '2027-07-01', to: '' }], 2027).byGroup.Western;
+    const halfDays = _irYearSlots('daily', 2027, 'Western').filter(d => d >= '2027-07-01').length;
     const full = _callFteSummary(p, 2027, [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 1, from: '', to: '' }]);
+    const fullW = _irOwnPoolSharesFor(p, [{ group: 'North', fte: 0.5, from: '', to: '' }, { group: 'Western', fte: 1, from: '', to: '' }], 2027).byGroup.Western;
+    const northSame = Object.fromEntries(S.physicians.filter(x => x.irGroup === 'North' && x.id !== 26389).map(x => [x.id, _irOwnPoolShares(2027)[x.id].byGroup.North]));
+    // the Settings weekday maximum changed: the share follows at once (the memo key holds the maximum)
+    S.cfg.irDailyMaxYr = 20;
+    const w20 = _irOwnPoolShares(2027)[26389].byGroup.Western;
+    // no weekday maximum: the call FTE there shares the thin days alone (as before rs-v147)
+    S.cfg.irDailyMaxYr = ''; S.cfg.irDailyMax = ''; S.cfg.irMax = '';
+    const noMax = _irOwnPoolShares(2027)[26389].byGroup.Western, noMaxNotes = _callFteSummary(p, 2027).notes;
+    S.cfg.irDailyMaxYr = 30;
     S.cfg.irDailyOwnPool = false;
     const off = _callFteSummary(p, 2027);
-    return { none, notes: s.notes, text: s.text, west, westShare: sh.byGroup.Western, limit: _irOwnPoolLimit(p, 2027), total: sh.total, full: full.notes, off: off.notes };
+    return { none, notes: s.notes, west, westShare: sh.byGroup.Western, limit: _irOwnPoolLimit(p, 2027), total: sh.total, half, halfDays,
+      full: full.notes, fullW, northSame, w20, noMax, noMaxNotes, off: off.notes };
   }, FN);
   expect(r.none).toEqual([]);                                             // the practice as it is: no pool short of 1.0
-  expect(r.westShare).toBeCloseTo(r.west, 9);                             // the owner's rule, unchanged: Western's weekdays are his
+  expect(r.westShare).toBeCloseTo(0.25 * 30, 9);                          // 0.25 call FTE all year → 0.25 × the maximum (30)
+  expect(r.half).toBeCloseTo(0.25 * 30 * r.halfDays / r.west, 9);         // half a year → that part of it
   expect(r.limit).toBe(Math.ceil(r.total - 1e-9));
-  expect(r.notes).toEqual([`2027: Western has less than 1.0 call FTE in all on ${r.west} weekdays (as little as 0.25) — its weekday call on those days is shared by that call FTE alone, so this physician's share of Western is ${r.west} weekday calls.`]);
-  expect(r.full).toEqual([]);                                             // 1.0 in Western: nothing to say
+  expect(r.notes).toEqual([`2027: Western has less than 1.0 call FTE in all on ${r.west} weekdays (as little as 0.25) — on those days its weekday call is held to the Settings weekday maximum (30 a year per 1.0 call FTE), so this physician's share of Western is 8 weekday calls; the rest of those days stays open.`]);
+  expect(r.full).toEqual([]);                                             // 1.0 in Western: nothing to say …
+  expect(r.fullW).toBeCloseTo(r.west, 9);                                 // … and Western's weekdays are theirs, as before
+  Object.values(r.northSame).forEach(v => expect(v).toBeGreaterThan(0));
+  expect(r.w20).toBeCloseTo(0.25 * 20, 9);
+  expect(r.noMax).toBeCloseTo(r.west, 9);                                 // no maximum set: as before
+  expect(r.noMaxNotes).toEqual([`2027: Western has less than 1.0 call FTE in all on ${r.west} weekdays (as little as 0.25) — its weekday call on those days is shared by that call FTE alone (no weekday maximum is set in Settings), so this physician's share of Western is ${r.west} weekday calls.`]);
   expect(r.off).toEqual([]);                                              // switch off: the Settings maximum, nothing to say
+});
+
+test('switch on: the IR call build gives the only holder of a thin pool at most the Settings weekday maximum × their call FTE there; the rest of its weekdays stays open and is listed; North and South build as before', async ({ page }) => {
+  test.setTimeout(180_000);
+  const run = (rows) => page.evaluate(async ({ FN, rows }) => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    b({ ownPool: true });
+    if (rows) S.physicians.find(x => x.id === 26389).irCallFte = rows;
+    const x = await pv('year', 'daily');
+    const by = (g, id) => x.pv.filter(a => a.callType === 'daily' && a.irGroup === g && (id == null || a.physId === id)).length;
+    return { west: by('Western', 26389), westAll: by('Western'), westOpen: x.openOf.Western.daily, westSlots: _irYearSlots('daily', 2027, 'Western').length,
+      north: by('North'), south: by('South'), nash: by('North', 26389), limit: _irOwnPoolLimit(_physById(26389), 2027),
+      unf: (_scanUnfilled({ fromYM: '2027-01', months: 12 }) || []).filter(u => /Western/.test(JSON.stringify(u))).length };
+  }, { FN, rows });
+  const base = await run(null);
+  const thin = await run([{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }]);
+  expect(base.westAll).toBe(0);                                           // nobody has Western call FTE: Western weekdays open
+  expect(thin.west).toBeGreaterThan(0);
+  expect(thin.west).toBeLessThanOrEqual(Math.ceil(0.25 * 30));            // at most 0.25 × the maximum (before rs-v147 it took every Western weekday)
+  expect(thin.westAll).toBe(thin.west);                                   // nobody else takes Western weekdays (own pool)
+  expect(thin.westOpen).toBe(thin.westSlots - thin.west);                 // the rest stays open …
+  expect(thin.unf).toBeGreaterThan(0);                                    // … and is listed
+  expect(thin.south).toBe(base.south);                                    // South builds as before
+  expect(thin.west + thin.nash).toBeLessThanOrEqual(thin.limit);
+});
+
+// rs-v147 fix stage: the thin-pool cap is per DAY, so the builders hold a holder's calls on those days to their share
+// of them (_irThinCap), the reserve for a physician's other pool is their own-pool share there, and every number that
+// sizes weekday call (targets, Rebalance, the notes) follows the same share.
+test('switch on: a physician in a pool of 1.0 call FTE or more and a thin pool gets at most the Settings weekday maximum × their call FTE in the thin pool and their share of the other pool, whatever is already built', async ({ page }) => {
+  test.setTimeout(180_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)();
+    const run = async (o, rows, prefillNorth) => {
+      b(o); delete S.cfg.irDailyOwnPool;                                     // as live: the switch absent = on
+      const p = _physById(26389); p.irCallFte = rows;
+      if (prefillNorth) {                                                    // North's weekdays already held by its other members
+        const others = S.physicians.filter(x => x.irGroup === 'North' && x.id !== 26389).map(x => x.id); let k = 0, id = 300000;
+        _irYearSlots('daily', 2027, 'North').forEach(d => S.irCalls.push({ id: id++, physId: others[k++ % others.length], date: d, callType: 'daily', irGroup: 'North', site: '', notes: '' }));
+        _markDateIdxDirty();
+      }
+      const sh = _irOwnPoolShares(2027)[26389];
+      const x = await pv('year', 'daily');
+      const by = (g, id) => x.pv.filter(a => a.callType === 'daily' && a.irGroup === g && (id == null || a.physId === id)).length;
+      return { westShare: sh.byGroup.Western, northShare: sh.byGroup.North || 0, limit: _irOwnPoolLimit(p, 2027), nashW: by('Western', 26389), nashN: by('North', 26389),
+        note: _callFteSummary(p, 2027).notes[0] || '' };
+    };
+    const N = (n, w) => [{ group: 'North', fte: n, from: '', to: '' }, { group: 'Western', fte: w, from: '', to: '' }];
+    return {
+      live: await run({}, N(0.25, 0.75)),                                                        // the live-shaped roster
+      small: await run({ drop: [26386, 26391, 26392, 106061, 106062] }, N(0.5, 0.5)),             // North = Novak 1.0 + Nash 0.5
+      prefilled: await run({}, N(0.75, 0.25), true),                                               // North already held by the others
+    };
+  }, FN);
+  // 0.75 Western: 0.75 × 30 = 22.5 → 23, and North gets the rest of the limit (was 24 Western, 8 North)
+  expect(r.live.note).toContain('share of Western is 23 weekday calls');
+  expect(r.live.nashW).toBeLessThanOrEqual(Math.ceil(r.live.westShare - 1e-9));
+  expect(r.live.nashW + r.live.nashN).toBe(r.live.limit);
+  // North = Novak 1.0 + Nash 0.5: shares North 68 + Western 15, limit 83 (was Western 41, North 42)
+  expect(r.small.limit).toBe(83);
+  expect(r.small.nashW).toBeLessThanOrEqual(Math.ceil(r.small.westShare - 1e-9));
+  expect(r.small.nashN).toBeGreaterThanOrEqual(Math.floor(r.small.northShare) - 2);
+  // North already held: Western 0.25 × 30 = 7.5 → 8, the rest of the limit is not spent there (was all 33)
+  expect(r.prefilled.note).toContain('share of Western is 8 weekday calls; the rest of those days stays open');
+  expect(r.prefilled.nashW).toBeLessThanOrEqual(Math.ceil(r.prefilled.westShare - 1e-9));
+  expect(r.prefilled.nashN).toBe(0);
+});
+
+test('switch on: a pool thin in January–June and at 1.0 from July — a whole-year build holds the thin half to its share of the maximum, spread through it, and fills the 1.0 half as with no maximum; Rebalance holds it too', async ({ page }) => {
+  test.setTimeout(240_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)(), rb = new Function('return ' + FN.rebal)();
+    window.confirm = () => true; window.alert = () => {}; window._rsConfirm = async () => true;
+    const run = async (mx) => {
+      b({}); delete S.cfg.irDailyOwnPool; S.cfg.irDailyMaxYr = mx;
+      _physById(26389).irCallFte = [{ group: 'Western', fte: 0.5, from: '', to: '' }];
+      _physById(26388).irCallFte = [{ group: 'Western', fte: 0.5, from: '2027-07-01', to: '' }];
+      const slots = _irYearSlots('daily', 2027, 'Western'), h1 = slots.filter(d => d < '2027-07-01');
+      const x = await pv('year', 'daily');
+      const W = x.pv.filter(a => a.irGroup === 'Western' && a.callType === 'daily');
+      const out = { h1Share: 0.5 * 30 * h1.length / slots.length, nashH1: W.filter(a => a.physId === 26389 && a.date < '2027-07-01').map(a => a.date).sort(),
+        h2Open: slots.filter(d => d >= '2027-07-01' && !W.some(a => a.date === d)).length, note: _callFteSummary(_physById(26389), 2027).notes[0] || '', text: x.text };
+      if (mx) { await ap(); rb('H1', 'daily'); out.rbH1 = _irrPlan.daily.filter(a => a.irGroup === 'Western' && a.physId === 26389).length; }
+      return out;
+    };
+    return { cap: await run(30), none: await run('') };
+  }, FN);
+  expect(r.cap.note).toContain('held to the Settings weekday maximum (30 a year per 1.0 call FTE)');
+  // H1: Western 0.5 in all → at most 0.5 × 30 × (H1 slots ÷ year slots) ≈ 7.4 → 8 (was 48), in every quarter of it
+  expect(r.cap.nashH1.length).toBeGreaterThan(0);
+  expect(r.cap.nashH1.length).toBeLessThanOrEqual(Math.ceil(r.cap.h1Share - 1e-9));
+  expect(r.cap.nashH1.some(d => d >= '2027-04-01')).toBe(true);
+  expect(r.cap.nashH1.some(d => d < '2027-03-01')).toBe(true);
+  // H2: Western at 1.0, shared by call FTE as before — as many open as with no maximum set (was 44 against 8)
+  expect(r.cap.h2Open).toBeLessThanOrEqual(r.none.h2Open + 2);
+  expect(r.none.nashH1.length).toBeGreaterThan(40);                       // no maximum: the thin days are his, as before
+  expect(r.cap.text).toMatch(/weekday slots? (is|are) open because Western has less than 1\.0 call FTE in all/);
+  expect(r.cap.rbH1).toBeLessThanOrEqual(Math.ceil(r.cap.h1Share - 1e-9));
+});
+
+test('switch on: the weekday targets of a thin pool\'s holder (FTE Monitor, Rebalance) are their own-pool share, not every weekday of the pool', async ({ page }) => {
+  test.setTimeout(180_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)(), rb = new Function('return ' + FN.rebal)();
+    window.confirm = () => true; window.alert = () => {}; window._rsConfirm = async () => true;
+    b({}); delete S.cfg.irDailyOwnPool;
+    const months = Array.from({ length: 12 }, (_, i) => '2027-' + String(i + 1).padStart(2, '0'));
+    const p = _physById(26389), q = _physById(26388);
+    const qBefore = months.map(m => irDailyTargetMonth(q, m));               // a North member with no thin pool
+    p.irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
+    const tYear = months.reduce((s, m) => s + irDailyTargetMonth(p, m), 0);
+    const shY = _irOwnPoolShares(2027)[26389].total;
+    const shMar = _irOwnPoolShares(2027, '2027-03-31')[26389].total - _irOwnPoolShares(2027, '2027-02-28')[26389].total;
+    nav('fte', document.querySelector('.snav-item[data-pg="fte"]'));
+    document.getElementById('fte-mo').value = '2027-03'; renderFTE();
+    const tbl = [...document.querySelectorAll('table')].find(t => /Daily Target/.test(t.textContent) && /Proc Shifts/.test(t.textContent));
+    const th = [...tbl.querySelectorAll('thead th')].map(x => x.textContent.trim()), iT = th.indexOf('Daily Target');
+    const row = [...tbl.querySelectorAll('tbody tr')].find(tr => /Nash/.test(tr.children[0].textContent));
+    const fmTarget = +row.children[iT].textContent.trim();
+    await pv('year', 'both'); await ap();
+    rb('H1', 'daily');
+    return { tYear, shY, shMar, fmTarget, rbBase: _irrPlan.lim[26389].D.base, shH1: _irOwnPoolShares(2027, '2027-06-30')[26389].total,
+      rbW: _irrPlan.daily.filter(a => a.physId === 26389 && a.irGroup === 'Western').length, wH1: _irOwnPoolShares(2027, '2027-06-30')[26389].byGroup.Western,
+      qSame: months.every((m, i) => Math.abs(irDailyTargetMonth(q, m) - qBefore[i]) < 0.6) };
+  }, FN);
+  expect(r.tYear).toBeCloseTo(r.shY, 6);                                  // was 233.5 against a share of 33
+  expect(r.fmTarget).toBeCloseTo(r.shMar, 1);                             // was 21.4
+  expect(r.rbBase).toBeCloseTo(r.shH1, 1);                                // was 115.8
+  expect(r.rbW).toBeLessThanOrEqual(Math.ceil(r.wH1 - 1e-9));
+  expect(r.qSame).toBe(true);                                             // North's other members: about what they were
+});
+
+test('switch on: the Auto-Assign preview and Unfilled Slots say a thin pool\'s open weekdays are held by the Settings weekday maximum', async ({ page }) => {
+  test.setTimeout(180_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)();
+    window.confirm = () => true; window.alert = () => {}; window._rsConfirm = async () => true;
+    b({}); delete S.cfg.irDailyOwnPool;
+    _physById(26389).irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
+    const x = await pv('year', 'both');
+    const text = document.getElementById('ira-box').innerText;
+    await ap();
+    document.getElementById('uf-mo').value = '2027-03'; document.getElementById('uf-range').value = '3'; document.getElementById('uf-cat').value = 'all';
+    nav('unfilled', document.querySelector('.snav-item[data-pg="unfilled"]')); renderUnfilled();
+    const westDaily = _UF_LAST_SCAN.filter(g => g.group === 'Western' && g.cat === 'ircall').length;
+    return { text, westOpen: x.openOf.Western.daily, uf: document.getElementById('uf-summary').innerText, westDaily };
+  }, FN);
+  expect(r.westOpen).toBeGreaterThan(150);
+  expect(r.text).toMatch(/\d+ weekday slots are open because Western has less than 1\.0 call FTE in all on those days: each holder's share of them is held to the Settings weekday maximum \(30 a year per 1\.0 call FTE\) × their call FTE there/);
+  expect(r.text).toMatch(/Western [^\n]*=held to the Settings weekday maximum in Western \(8 of 8/);
+  expect(r.westDaily).toBeGreaterThan(30);
+  expect(r.uf).toContain(`Western: ${r.westDaily} of the weekday calls below fall on days it has less than 1.0 call FTE in all`);
+});
+
+test('switch on: the thin-pool note says "held" only where the Settings weekday maximum is below the call FTE\'s own split', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({}); delete S.cfg.irDailyOwnPool; S.cfg.irDailyMaxYr = 300;
+    const p = _physById(26389);
+    p.irCallFte = [{ group: 'North', fte: 0.25, from: '', to: '' }, { group: 'Western', fte: 0.75, from: '', to: '' }];
+    return { west: _irOwnPoolShares(2027)[26389].byGroup.Western, slots: _irYearSlots('daily', 2027, 'Western').length, note: _callFteSummary(p, 2027).notes[0] || '' };
+  }, FN);
+  expect(r.west).toBeCloseTo(r.slots, 6);                                 // 300 ÷ 208 per 1.0 is more than 1 ÷ 0.75: every Western weekday is his
+  expect(r.note).toBe(`2027: Western has less than 1.0 call FTE in all on ${r.slots} weekdays (as little as 0.75) — its weekday call on those days is shared by that call FTE alone (the Settings weekday maximum, 300 a year per 1.0 call FTE, is above that share), so this physician's share of Western is ${r.slots} weekday calls.`);
+});
+
+test('switch on: the Physicians list flags a physician with no rows whose own group is a thin pool', async ({ page }) => {
+  const r = await page.evaluate(FN => {
+    const b = new Function('return ' + FN.build)();
+    b({}); delete S.cfg.irDailyOwnPool;
+    const w = Object.assign(JSON.parse(JSON.stringify(_physById(26392))), { id: 777, last: 'Weston', irGroup: 'Western', irFte: 0.5, irCallPools: [] });
+    S.physicians.push(w);
+    const out = { lim: _irOwnPoolLimit(w, 2027), profile: _callFteSummary(w, 2027).notes, list: _cfteListLine(w), other: _cfteListLine(_physById(26392)) };
+    S.cfg.irDailyOwnPool = false;
+    out.off = _cfteListLine(w);
+    return out;
+  }, FN);
+  expect(r.lim).toBe(15);                                                 // 0.5 × 30
+  expect(r.profile.length).toBe(1);
+  expect(r.list).toContain('Western has less than 1.0 call FTE in all on');
+  expect(r.list).toContain('held to the Settings weekday maximum (30 a year per 1.0 call FTE), so this physician&#39;s share of Western is 15 weekday calls; the rest of those days stays open.');
+  expect(r.other).toBe('');                                               // North at its IR FTE: nothing to say
+  expect(r.off).toBe('');                                                 // switch off: no weekday share, nothing to say
 });
 
 // ── (l) Rebalance with call FTE in two pools ─────────────────────────────────────────────────────────────
