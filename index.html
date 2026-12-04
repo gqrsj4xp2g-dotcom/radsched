@@ -16155,7 +16155,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v144';
+const _SW_VERSION = 'rs-v145';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18999,7 +18999,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v144';
+const _RS_HTML_BUILD = 'rs-v145';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -21297,6 +21297,11 @@ function _saveEditPhys(id){
   // Ensure these fields exist on legacy physicians loaded from older saves
   if(!Array.isArray(p.siteRules)) p.siteRules=[];
   if(!Array.isArray(p.irCallBlackouts)) p.irCallBlackouts=[];
+  // rs-v145: someone who holds IR holiday call — run the mirror a load runs, inside this save: IR FTE given
+  // back files their holiday call (and its paired shift) now, a new primary site moves their weekend call's
+  // site. It waited for the next load, which then wrote and saved — maybe on another device, outside this
+  // save's undo step.
+  if(typeof _holResyncForPhys==='function') _holResyncForPhys([p.id]);
   triggerSave();
   if(_stNew!==_stPrev && typeof _audit==='function') _audit('phys.startDate',{id:p.id,from:_stPrev||null,to:_stNew||null});
   if(_pools.join(' > ')!==_poolsPrev && typeof _audit==='function') _audit('phys.irCallPools',{id:p.id,from:_poolsPrev||null,to:_pools.join(' > ')||null});
@@ -28627,6 +28632,7 @@ async function applyPhysImport(){
     updated++;
   });
   if(typeof _audit === 'function') _audit('physicians.bulkImport', { created, updated });
+  if(typeof _holResyncForPhys === 'function') _holResyncForPhys(_holBefore.map(b => b.p.id));   // rs-v145: as Physicians → Save
   // rs-v144 (fix stage): an IR group, IR FTE or call FTE changed by the import of someone who holds upcoming
   // holiday call is said and audited, as on Physicians → Save (the call stays where it was assigned).
   if(typeof _holGroupChangeNote === 'function'){
@@ -28695,14 +28701,17 @@ function doReassignHoliday(id){
   const one = _scope === 'one';
   const rows = typeof _holScopeRows === 'function' ? _holScopeRows(h, _scope) : [h];
   if(newPhysId === h.physId || !rows.length){ closeModal('link-modal'); return; }
-  if(typeof _canEditDate === 'function' && rows.some(r => !_canEditDate(r.date))) return;
+  if(!_holCanEditRows(rows)) return;   // rs-v145: also the month of their IR call record (Fri Dec 31 of a Jan 1–2 block)
   { const _np=_physById(newPhysId); if(_np && !_confirmBeforeStart(_np,rows.map(r => r.date))) return; }
   const isIR = h.group === 'IR' || /^IR-/.test(h.group||'');
   const _undo = _holUndoBegin('reassign holiday call');   // one undo step: the state before the first write
   const oldPhysId = h.physId, dates = rows.map(r => r.date), ids = new Set(rows.map(r => r.id));
   // The old holder's IR call of a slot goes only when they keep no other row on it (one date of a block
   // reassigned: the weekend record stays theirs until the mirror below decides who holds it).
-  if(isIR) rows.forEach(r => { if(!_holStillOnSlot(oldPhysId, r.group, r.date, ids)) _removeHolidayIRCall(oldPhysId, r.date, r.group); });
+  // rs-v145: an "Imported history" record never reaches the calendars (the load skips it) — ↔ of one wrote a
+  // holiday call into a past month (and, for DR, cleared the shifts worked that day). Only live rows sync.
+  const live = rows.filter(r => !_holIsHistRow(r)), liveDates = live.map(r => r.date);
+  if(isIR) live.forEach(r => { if(!_holStillOnSlot(oldPhysId, r.group, r.date, ids)) _removeHolidayIRCall(oldPhysId, r.date, r.group); });
   // A date the new physician already holds for this holiday and pool is not doubled: the old row goes.
   const dup = new Set(rows.filter(r => S.holidays.some(x => x.id !== r.id && x.physId === newPhysId && x.group === r.group && x.name === r.name && +x.year === +r.year && x.date === r.date)).map(r => r.id));
   if(dup.size) S.holidays = S.holidays.filter(x => !dup.has(x.id));
@@ -28711,12 +28720,12 @@ function doReassignHoliday(id){
   // rs-v144: under the pool the assignment names — and not over a holder who keeps the slot (the old holder's
   // other days of a weekend, a past Friday "From today on" leaves as it was worked, another holiday's holder):
   // they stay on the call, and the slot shows as held by two until the owner picks.
-  if(isIR) _holSyncIRDatesKeep(newPhysId, dates, h.name, h.group);
+  if(isIR){ if(liveDates.length) _holSyncIRDatesKeep(newPhysId, liveDates, h.name, h.group); }
   // rs-v102: DR-group holidays never re-synced on reassignment — the
   // IR branch re-ran its sync but the DR branch did nothing, so the
   // new holiday physician's day-ownership cleanup (removing now-
   // conflicting regular DR shifts on that date) never happened.
-  else if(typeof _syncHolDRDates === 'function') _syncHolDRDates(newPhysId, dates, h.name);
+  else if(typeof _syncHolDRDates === 'function' && liveDates.length) _syncHolDRDates(newPhysId, liveDates, h.name);
   const _replaced = _holResyncAfterEdit() || [];   // what the calendars show now is what a reload shows
   triggerSave();
   _holUndoEnd(_undo);
@@ -32881,7 +32890,7 @@ function addHoliday(){
       else if(!confirm(`Assign ${p.last} ${_holFmtDates([date],true)} only?\n\n${_holFmtDates(rest,true)} of "${name}" stays without ${p.last}: the holiday will show as partly held, and nobody is on holiday call for those days until someone holds the whole block.\n\nOK: this date only.\nCancel: go back — nothing is assigned.`)) return;
     }
   }
-  if(typeof _canEditDate==='function' && dates.some(d=>!_canEditDate(d))) return;
+  if(!_holCanEditRows(dates.map(d=>({date:d, group:grp, notes})))) return;   // rs-v145: and their IR call record's month
   if(!_confirmBeforeStart(p,dates)) return;
   // rs-v144 — the pool's slot for those days is already held by someone else: ask first (it used to add a
   // second holder without a word: two holders on the Holiday tab, one on the IR calendar). For IR a "day"
@@ -51327,6 +51336,8 @@ function _scanUnfilled(opts){
           shift: 'holiday: ' + (h.name||'?'),
           detail: o.kind === 'partial'
             ? `IR ${o.pool} · ${pname(o.physId)} holds ${_holFmtDates(o.held)} only — nobody is on holiday call for ${when}`
+            : o.kind === 'idle'
+            ? `IR ${o.pool} · ${pname(o.physId)} holds ${when} but has no IR FTE or call FTE now — nobody is on holiday call`
             : `IR ${o.pool} · ${when} — nobody holds it${o.slots > 1 ? ` (${o.open} of ${o.slots} slots open)` : ''}`,
           group: o.pool, slotIndex: 0, dates: o.dates.slice(),
         });
@@ -52318,6 +52329,7 @@ function renderHolDefList(){
       </div>`;
     return;
   }
+  let _plan=null; const plan=()=>_plan||(_plan=_holIRSlotPlan());   // rs-v145: read once, when a pill needs it
   el.innerHTML = defs.map(d=>{
     const escHtml=(s)=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     // Slots per pool: the same reading as the draw (_holPoolSlots) — irSlotsByGroup first, legacy fields
@@ -52334,6 +52346,18 @@ function renderHolDefList(){
       const label = grp==='DR' ? 'DR' : 'IR ' + grp.slice(3);
       const partHtml = part.length ? ` <span class="hol-partial" style="color:var(--amber,#d97706);font-weight:600" title="Whoever holds a holiday holds its whole block. Fix now (above), ↔ Reassign or Assign completes it.">+ ${part.length} partial — ${part.map(x => `${pnameHtml(x.physId)} lacks ${escHtml(_holFmtDates(x.missing))}`).join('; ')}</span>` : '';
       if(need===0 && !hs.length) return `<span style="color:var(--txt3);opacity:.5">${escHtml(label)}: —</span>`;
+      // rs-v145: nobody holds THIS holiday for the IR pool, but every one of its days is on an IR call slot held
+      // through another holiday ("Christmas" next to "Christmas Day", after Keep) — covered, as Unfilled Slots,
+      // the banner, the week grid and the draw read it. The pill said 0/1 (open) and invited a second holder.
+      if(grp!=='DR' && need>0 && !hs.length){
+        const g=grp.slice(3), via=[];
+        const held=_holBlockDates(d).every(dt=>{ const sl=_holIRCallSlot(dt), s=plan().get(g+'|'+sl.callType+'|'+sl.callDate);
+          if(!s||!s.manned) return false;
+          const w=s.winner, t=`${pnameHtml(w.physId)} through ${w.names.map(n=>`“${escHtml(n)}”`).join(', ')}`;
+          if(!via.includes(t)) via.push(t);
+          return true; });
+        if(held&&_holBlockDates(d).length) return `<span class="hol-held-via">${escHtml(label)}: <strong style="color:var(--green-t)" title="Nobody holds this holiday for ${escHtml(label)}, but its call is held through another holiday">held by ${via.join('; ')}</strong></span>`;
+      }
       const col = (assigned === need && !part.length) ? 'var(--green-t)' : (assigned + part.length > need ? 'var(--red-t,#dc2626)' : 'var(--amber,#d97706)');
       return `<span>${escHtml(label)}: <strong style="color:${col}"${assigned + part.length > need ? ' title="More holders than slots"' : ''}>${assigned}/${need}</strong>${partHtml}</span>`;
     }).join('');
@@ -52704,6 +52728,26 @@ async function importOfficialHolidays(){
 // "this date only" is asked for. All of them read only.
 function _holIsHistRow(h){ return String((h&&h.notes)||'').startsWith('Imported history'); }
 function _holIsIRPool(g){ return g==='IR'||/^IR-/.test(g||''); }
+// rs-v145 — locked months (Settings → lock). A holiday day of an IR pool writes in TWO months when its IR call
+// record is dated in another one: a Sat–Mon day rides on the weekend record dated the Friday before (Sat
+// Jan 1's call is filed on Fri Dec 31). The lock checks read the day alone, so ↔ of a Jan 1–2 block rewrote
+// the call record of a locked December without a word. The days a holiday day of `group` writes in:
+function _holDayLockDates(group, date){
+  const out=[date];
+  if(_holIsIRPool(group)&&/^\d{4}-\d{2}-\d{2}$/.test(String(date||''))){ const c=_holIRCallSlot(date).callDate; if(c!==date) out.push(c); }
+  return out;
+}
+function _holDayLocked(group, date){ return _holDayLockDates(group, date).some(x=>isMonthLocked(x)); }
+// A row: a history record never reaches the IR calendar, so only its own date counts.
+function _holRowLockDates(h){ return !h?[]:(_holIsHistRow(h)?[h.date]:_holDayLockDates(h.group, h.date)); }
+function _holRowLocked(h){ return _holRowLockDates(h).some(x=>isMonthLocked(x)); }
+// A hand operation on these rows: false — with the lock toast naming the month — when one of them writes in a
+// locked month.
+function _holCanEditRows(rows){
+  if(typeof _canEditDate!=='function') return true;
+  for(const h of rows||[]) for(const d of _holRowLockDates(h)) if(!_canEditDate(d)) return false;
+  return true;
+}
 function _holPoolLabel(g){ if(g==='DR') return 'DR'; const m=/^IR-(.+)$/.exec(g||''); return m?'IR '+m[1]:String(g||''); }
 // A definition's dates: valid, distinct, in order.
 function _holBlockDates(def){
@@ -52810,6 +52854,19 @@ function _holResyncAfterEdit(){
   if(typeof _undoResyncAt!=='undefined') _undoResyncAt=at;
   return _holTellReplaced();   // rs-v144: a regular IR call the operation replaced is named, not dropped silently
 }
+// rs-v145 — Physicians → Save and the bulk import, for physicians who hold IR holiday call (not history
+// records): the same mirror, so the next load writes nothing. A regular call it replaces is named.
+// Its writes take no undo snapshot of their own: the caller's triggerSave right after takes the one entry of
+// the save, after them (a snapshot at the mirror's first write held a half-mirrored state).
+function _holResyncForPhys(ids){
+  const set=new Set(ids||[]);
+  if(!(S.holidays||[]).some(h=>h&&set.has(h.physId)&&_holIsIRPool(h.group)&&!_holIsHistRow(h))) return [];
+  _holReplacedRegular=[];
+  const t0=typeof _undoLastSnapAt!=='undefined'?_undoLastSnapAt:0;
+  if(typeof _undoLastSnapAt!=='undefined') _undoLastSnapAt=Date.now();
+  try{ return _holResyncAfterEdit(); }
+  finally{ if(typeof _undoLastSnapAt!=='undefined') _undoLastSnapAt=t0; }
+}
 // One undo step per holiday operation, holding the state BEFORE its first write (as _holAlignWrite takes
 // it). A save snapshots the state after the first write of a gesture, so an operation that writes calls,
 // shifts and assignments one after another left Undo on a half-applied state: the assignment back without
@@ -52835,7 +52892,8 @@ function _holUndoEnd(entry){
 // only, as a record, never synced). Returns { defId, name, year, holiday, have, add, holders, displaced,
 // stays, open, irTakes, shares, drShifts }.
 // rs-v144 (fix stage): a date in a locked month (Settings → lock) is never given — every hand operation
-// refuses to write there. shares: the IR call slots a holder gets a day of while another physician who
+// refuses to write there. locked (rs-v145): [{ physId, group, dates, held }] — the days a holder lacks that
+// are left out for that reason (the align preview lists them). shares: the IR call slots a holder gets a day of while another physician who
 // holds that slot (through another holiday) is on it — that one stays on the IR calendar, and the slot is
 // shown as held by two until the owner picks (it used to be taken from them: "replaces … holiday call").
 function _holExtendItem(def, have, add, year, today, opts){
@@ -52852,12 +52910,18 @@ function _holExtendItem(def, have, add, year, today, opts){
   holders.forEach(x=>{
     const lack=new Set(_holBlockMissing(def, x.physId, x.group, block));
     // a date they lack that someone else of the pool already holds (a block handed over part-way) is not open
-    x.dates=(x.history?add:block.filter(d=>d>=today)).filter(d=>lack.has(d)&&!isMonthLocked(d)&&(add.includes(d)||_holDateOpen(def,x.group,d,x.physId,x.sub,x.wshift)));
+    const due=(x.history?add:block.filter(d=>d>=today)).filter(d=>lack.has(d)&&(add.includes(d)||_holDateOpen(def,x.group,d,x.physId,x.sub,x.wshift)));
+    // rs-v145: a locked month counts for an IR pool's call record too (_holDayLocked: Sat Jan 1 → Fri Dec 31);
+    // the days left out for a lock are listed (locked), not dropped without a word
+    const lockOf=d=>x.history?isMonthLocked(d):_holDayLocked(x.group,d);
+    x.dates=due.filter(d=>!lockOf(d));
+    x.locked=due.filter(d=>lockOf(d));
     // what they hold of the block now, for the wording ("holds Thu Nov 25 only")
     x.held=have.filter(d=>!lack.has(d));
   });
   const item={defId:def.id, name:opts.name||def.name, year, holiday:opts.holiday||'', have, add, holders:holders.filter(x=>x.dates.length),
-    displaced:[], stays:[], open:[], shares:[]};
+    displaced:[], stays:[], open:[], shares:[],
+    locked:holders.filter(x=>!x.history&&x.locked.length).map(x=>({physId:x.physId, group:x.group, dates:x.locked, held:x.held}))};
   // IR: the holder's holiday call takes the group's call slot of each date they get (_syncHolidayToIRCall)
   const irSeen=new Set();
   let _plan=null; const plan=()=>_plan||(_plan=_holIRSlotPlan());
@@ -52868,6 +52932,13 @@ function _holExtendItem(def, have, add, year, today, opts){
     if(!p||!pg||!_irCallPhys(p)) return;
     x.dates.forEach(d=>{
       const slot=_holIRCallSlot(d), k=pg+'|'+slot.callType+'|'+slot.callDate;
+      // rs-v145: a holiday Monday they get rides on the Fri→Mon record — a regular daily call of the pool on it
+      // goes too (_holDropMondayRegular), and is named here with the rest
+      if(parseDateLocal(d).getDay()===1&&!irSeen.has('mon|'+pg+'|'+d)){
+        irSeen.add('mon|'+pg+'|'+d);
+        (S.irCalls||[]).filter(c=>c.irGroup===pg&&c.callType==='daily'&&c.date===d&&!_isHolidaySyncedCall(c)).forEach(c=>
+          item.displaced.push({kind:'irCall', id:c.id, physId:c.physId, date:c.date, callType:c.callType, group:c.irGroup, notes:c.notes||'', by:x.physId}));
+      }
       if(irSeen.has(k)) return; irSeen.add(k);
       const mine=(S.irCalls||[]).some(c=>c.irGroup===pg&&c.callType===slot.callType&&c.date===slot.callDate&&c.physId===x.physId&&_isHolidaySyncedCall(c));
       // another holder of this slot is on it: they stay (_holSyncIRDatesKeep), nothing is taken
@@ -53030,6 +53101,11 @@ function _holAlignPlan(today, extraDefs){
 
   // ── 1. WEEKEND ──
   const weekend=[], info=[], plannedBy=new Map();   // date → definition that gets it in this plan
+  // rs-v145: a holder whose missing days are left out because their month is locked (_holExtendItem) is
+  // listed under "Left as they are" — the whole-block step dropped them without a line, and the preview said
+  // "every holder holds the whole block" while Unfilled Slots said nobody was on call for those days.
+  const lockedInfo=(def, item)=>(item.locked||[]).forEach(x=>info.push({defId:def.id, name:def.name, year:+def.year, dates:x.dates, physId:x.physId,
+    text:`${pname(x.physId)} (${_holPoolLabel(x.group)}) holds ${x.held&&x.held.length?_holFmtDates(x.held)+' only':'part of it'} — ${_holFmtDates(x.dates,true)} ${x.dates.length===1?'is':'are'} in a locked month (or ${x.dates.length===1?'its':'their'} IR call record is): unlock it in Settings to give ${x.dates.length===1?'it':'them'}`}));
   defs.forEach(def=>{
     const ds=[...new Set(def.dates.filter(valid))].sort();
     if(ds[ds.length-1]<today) return;                 // dated before today: left as it was worked
@@ -53059,6 +53135,7 @@ function _holAlignPlan(today, extraDefs){
     // partial holders below and with Define Holidays → Edit)
     const item=_holExtendItem(def, ds, add, yr, today, {holiday:off.name});
     weekend.push(item);
+    lockedInfo(def, item);
   });
   // ── 3. WHOLE BLOCK (rs-v144) — a holder who holds only part of a holiday dated today or later gets the
   // block dates dated today or later that they lack: same engine as an added weekend. Any definition, not
@@ -53072,6 +53149,7 @@ function _holAlignPlan(today, extraDefs){
     const yr=newYear.has(def.id)?newYear.get(def.id):+def.year;
     const item=_holExtendItem(def, ds, [], yr, today, {});
     if(item.holders.length) partial.push(item);
+    lockedInfo(def, item);
   });
   // Years left WITHOUT a New Year's — not a change this tool makes (it never creates a holiday), but said in
   // the preview and after Apply: a year that has definitions once the re-filings above are done, is not over
@@ -53118,6 +53196,9 @@ function previewHolAlign(today){
         ? `Replaces ${out.map(c=>`${who(c.physId)}'s ${_isHolidaySyncedCall(c)?'holiday':'regular'}`).join(' and ')} ${slot} with ${who(t.physId)}'s holiday call.`
         : `${who(t.physId)} takes the ${slot} as holiday call (nobody holds it now).`);
     });
+    it.displaced.filter(c=>c.kind==='irCall'&&c.callType==='daily'&&parseDateLocal(c.date).getDay()===1
+      &&!(it.irTakes||[]).some(t=>t.group===c.group&&t.callType==='daily'&&t.date===c.date)).forEach(c=>   // rs-v145
+      lines.push(`Replaces ${who(c.physId)}'s regular IR ${e(c.group)} call of ${e(_holFmtDates([c.date]))}: the holiday Monday rides on the Fri→Mon holiday weekend call.`));
     (it.shares||[]).forEach(c=>{
       const slot=c.callType==='weekend'?`IR ${e(c.group)} weekend call of ${e(_holFmtDates([c.date]))} (Fri→Mon)`:`IR ${e(c.group)} call of ${e(_holFmtDates([c.date]))}`;
       lines.push(`${who(c.by)} and ${who(c.physId)} (${c.names.map(n=>`“${e(n)}”`).join(', ')}) will both hold the ${slot}: ${who(c.physId)} stays on the IR calendar, and the two holders are shown on Holiday Call → Assignments until you pick one.`);
@@ -53162,7 +53243,11 @@ function previewHolAlign(today){
     }
     html+='</ul>';
   }
-  if(!plan.changes) html+='<div class="note ns" style="font-size:12px">Nothing to change: every call holiday dated today or later has its weekend, every holder holds the whole block, and every New Year\'s is filed under the year that is ending.</div>';
+  // rs-v145: with something left as it is (a weekend held by another holiday, a locked month), "every … has its
+  // weekend / holds the whole block" is not what the list below says
+  if(!plan.changes) html+=plan.info.length
+    ? '<div class="note ns" style="font-size:12px">Nothing to change that this tool can make now — what is left as it is, and why, is listed below.</div>'
+    : '<div class="note ns" style="font-size:12px">Nothing to change: every call holiday dated today or later has its weekend, every holder holds the whole block, and every New Year\'s is filed under the year that is ending.</div>';
   if(plan.info.length){
     html+=`<div class="txt3" style="margin-top:6px">Left as they are:</div><ul style="margin:0 0 6px 18px" class="txt3">`
       +plan.info.map(i=>`<li>“${e(i.name)}” ${i.year}: ${e(i.text)}</li>`).join('')+'</ul>';
@@ -53469,8 +53554,16 @@ function submitHolDef(){
     // dates altogether keeps its holders — they get the new dates, their old days go below)
     // rs-v144 (fix stage): a held holiday's added day in a LOCKED month would give its holders a day there —
     // refused, as Assign, ↔, ✕, ✏ and Keep refuse (_canEditDate says which month and how to unlock it).
-    { const _lk = _addNow.find(x => isMonthLocked(x));
+    { const _held = _stay.filter(h => (d.dates||[]).includes(h.date) && !_holIsHistRow(h));
+      // rs-v145: for an IR pool the month of the day's IR call record counts too (an added Sat Jan 1 → Fri Dec 31)
+      const _lk = _addNow.flatMap(x => [x].concat(_held.filter(h => _holIsIRPool(h.group)).map(h => _holIRCallSlot(x).callDate))).find(x => isMonthLocked(x));
       if(_lk && _stay.some(h => (d.dates||[]).includes(h.date)) && typeof _canEditDate === 'function' && !_canEditDate(_lk)) return; }
+    // rs-v145: a rename or a new Year rewrites every assignment that follows it (and the note of its holiday IR
+    // calls): one in a locked month is refused, as an added day is — it renamed them and said they "moved".
+    if(_f.move.length && (name !== _n0 || year !== _y0)){
+      const _lk = _f.move.flatMap(_holRowLockDates).find(x => isMonthLocked(x));
+      if(_lk && typeof _canEditDate === 'function' && !_canEditDate(_lk)) return;
+    }
     const _ext = _holExtendItem(d, _have, _addNow, year, _today, { link: _stay.filter(h => (d.dates||[]).includes(h.date)), name });
     if(_ext.holders.length){
       const _all = [..._have, ..._added].sort();
@@ -53485,7 +53578,7 @@ function submitHolDef(){
       if(confirm(`${_gone} ${[...new Set(_offLive.map(h => h.date))].length === 1 ? 'is' : 'are'} taken out of "${name}". The assignment${_offLive.length === 1 ? '' : 's'} on ${[...new Set(_offLive.map(h => h.date))].length === 1 ? 'that day' : 'those days'} would be left outside the holiday:\n\n${_lines}\n\nOK: save, and remove ${_offLive.length === 1 ? 'it' : 'them'} with the date (the holiday IR call of a day goes too, unless its holder keeps another day on that call).\nCancel: other choices — keep them, or go back.`)) _dropRows = true;
       else if(!confirm(`Save "${name}" and KEEP ${_offLive.length === 1 ? 'that assignment' : 'those assignments'}?\n\n${_offLive.length === 1 ? 'It stays' : 'They stay'} on the Assignments tab on a date the holiday no longer has, and still count${_offLive.length === 1 ? 's' : ''} toward its slots.\n\nOK: save and keep.\nCancel: go back — nothing is saved.`)) return;
       // rs-v144 (fix stage): removing an assignment in a locked month is refused (nothing is saved)
-      if(_dropRows){ const _lk = _offLive.find(h => isMonthLocked(h.date)); if(_lk && typeof _canEditDate === 'function' && !_canEditDate(_lk.date)) return; }
+      if(_dropRows){ const _lk = _offLive.flatMap(_holRowLockDates).find(x => isMonthLocked(x)); if(_lk && typeof _canEditDate === 'function' && !_canEditDate(_lk)) return; }
     }
     _undo = _holUndoBegin('edit holiday definition');   // one undo step: the state before the first write
     d.name=name; d.year=year; d.dates=[..._holdefDates];
@@ -53622,6 +53715,13 @@ function deleteHolDef(id){
   // orphan assignments intact for historical/counter purposes) or also
   // delete all assignments (and their synced IR calls) in one pass.
   const affected = (S.holidays||[]).filter(h => h.name === d.name && h.year === d.year);
+  // rs-v145: a held holiday with a day (or an assignment, or its IR call record) in a locked month is refused
+  // BEFORE the question — it asked "OK: delete the assignments too / Cancel: keep them — the definition will be
+  // deleted either way", and then deleted nothing because the month is locked.
+  if(affected.length && typeof _canEditDate === 'function'){
+    const _lk = (d.dates||[]).concat(affected.flatMap(_holRowLockDates)).find(x => isMonthLocked(x));
+    if(_lk && !_canEditDate(_lk)) return;
+  }
   let cascade = false;
   if(affected.length){
     cascade = confirm(
@@ -53633,9 +53733,6 @@ function deleteHolDef(id){
   } else if(!confirm(`Delete "${d.name}"?`)) {
     return;
   }
-  // rs-v144 (fix stage): deleting the assignments too is refused while one of them is in a locked month
-  // (nothing is deleted), as ✕ on that assignment is.
-  if(cascade && typeof _canEditDate === 'function'){ const _lk = affected.find(h => isMonthLocked(h.date)); if(_lk && !_canEditDate(_lk.date)) return; }
   // rs-v144: one undo step holding the state before — Undo used to bring the assignments back without
   // their definition (the ring held the state after the first write).
   const _undo = _holUndoBegin('delete holiday definition');
@@ -53743,7 +53840,6 @@ function cancelEditHoliday(){ _editingHolId=null; renderHolTable(); }
 function saveEditHoliday(id){
   if(!_adminOnly('edit holidays')) return;
   const h=S.holidays.find(x=>x.id===id); if(!h) return;
-  if(typeof _canEditDate==='function' && !_canEditDate(h.date)) return;
   const nameEl=document.getElementById(`hol-edit-name-${id}`);
   const dateEl=document.getElementById(`hol-edit-date-${id}`);
   const yrEl  =document.getElementById(`hol-edit-yr-${id}`);
@@ -53751,7 +53847,25 @@ function saveEditHoliday(id){
   const grpEl =document.getElementById(`hol-edit-grp-${id}`);
   const notEl =document.getElementById(`hol-edit-notes-${id}`);
   if(!dateEl?.value){alert('Date required.');return;}
-  if(typeof _canEditDate==='function' && !_canEditDate(dateEl.value)) return;
+  const _newNotes = notEl?.value||'';
+  // rs-v145: nothing changed — close the form; no audit entry, no undo step, no save (a 'holiday.edit' from = to
+  // and an undo step were written).
+  if((String(nameEl?.value||'').trim() || h.name) === h.name && dateEl.value === h.date && (+yrEl?.value || h.year) === +h.year
+     && (+physEl?.value||h.physId) === h.physId && (grpEl?.value||h.group) === h.group && _newNotes === (h.notes||'')){
+    _editingHolId=null; renderHolTable(); return;
+  }
+  // rs-v145: also the month of its IR call record (_holDayLockDates), old and new
+  if(!_holCanEditRows([h])) return;
+  if(!_holCanEditRows([{date:dateEl.value, group:grpEl?.value||h.group, notes:_newNotes}])) return;
+  // rs-v145: an IR holiday row goes to an IR call physician only — the Assign form refuses one with no IR FTE
+  // (and no call FTE by group), ↔ does not offer one; ✏ put a DR-only physician on it with no question, and
+  // the IR call slot was left empty with every view reading it as held. A history record (past call) is not
+  // checked: it never reaches the calendar.
+  { const _np=_physById(+physEl?.value||h.physId), _ng=grpEl?.value||h.group;
+    if(_np && (_np.id!==h.physId || _ng!==h.group) && !_newNotes.startsWith('Imported history')){
+      if(_holIsIRPool(_ng) && !_irCallPhys(_np)){ alert(`${_np.last} has no IR FTE and cannot take IR holiday call.`); return; }
+      if(_ng==='DR' && _np.role==='IR'){ alert('IR-only physicians cannot take DR holiday call.'); return; }
+    } }
   { const _np=_physById(+physEl?.value||h.physId); if(_np && !_confirmBeforeStart(_np,[dateEl.value])) return; }
   // Name + Year link the entry to its definition (pills, Auto-Assign, Counter, All Call
   // workbook), so an edited name, date or Year is filed the way a new assignment is
@@ -53784,7 +53898,11 @@ function saveEditHoliday(id){
   // (the mirror does not file theirs — "it stays on the IR calendar as it is").
   const _sameSlot = _newPhys === h.physId && _newGrp === h.group && (()=>{ const a=_holIRCallSlot(h.date), b=_holIRCallSlot(dateEl.value); return a.callType===b.callType&&a.callDate===b.callDate; })();
   // The IR call of the old slot goes only when the holder keeps no other row on it (rs-v144).
-  if(wasIR && !_sameSlot && !_holStillOnSlot(h.physId, h.group, h.date, new Set([h.id]))) _removeHolidayIRCall(h.physId, h.date, h.group);
+  // rs-v145: an "Imported history" record never reaches the IR calendar (the load skips it): its edit leaves
+  // the calendar of that past date as it is — it replaced the regular call worked there with a "(Holiday)"
+  // call and a paired shift that no load removed. A record edited INTO history lets its call go.
+  const _wasHist = _holIsHistRow(h), _isHist = _newNotes.startsWith('Imported history');
+  if(wasIR && !_wasHist && (!_sameSlot || _isHist) && !_holStillOnSlot(h.physId, h.group, h.date, new Set([h.id]))) _removeHolidayIRCall(h.physId, h.date, h.group);
   const _was = `${h.date}|${h.physId}|${h.group}`;
   const _before = {name:h.name, year:h.year, date:h.date, physId:h.physId, group:h.group, notes:h.notes||''};
   h.name  =name;
@@ -53792,19 +53910,19 @@ function saveEditHoliday(id){
   h.year  =yr;
   h.physId=_newPhys;
   h.group =_newGrp;
-  h.notes =notEl?.value||'';
+  h.notes =_newNotes;
   // rs-v144 (fix stage): audited like every other holiday operation (a change of physician here changed hands
   // with no holiday.* entry).
   if(typeof _audit==='function') _audit('holiday.edit', {id:h.id, from:_before, to:{name:h.name, year:h.year, date:h.date, physId:h.physId, group:h.group, notes:h.notes}});
   const isIR = (h.group==='IR' || /^IR-/.test(h.group||''));
   // not over a holder who keeps the slot (the old holder's other days of the weekend): rs-v144 fix stage
-  if(isIR) _holSyncIRDatesKeep(h.physId, [h.date], h.name, h.group);
+  if(isIR && !_isHist) _holSyncIRDatesKeep(h.physId, [h.date], h.name, h.group);
   // A DR entry moved to another date or physician owns that day, as addHoliday and
   // Reassign do; it used to wait for the next sync's _resyncAllHolidaysCore, which then
   // cleared the other physicians' DR shifts unseen (rs-v136). History rows never sync.
   else if(h.group==='DR' && `${h.date}|${h.physId}|${h.group}` !== _was && !String(h.notes||'').startsWith('Imported history'))
     _syncHolDRDates(h.physId, [h.date], h.name);
-  if(!String(h.notes||'').startsWith('Imported history')) _holResyncAfterEdit();   // what the calendars show now is what a reload shows
+  if(!(_wasHist && _isHist)) _holResyncAfterEdit();   // what the calendars show now is what a reload shows
   _editingHolId=null;
   triggerSave(); _holUndoEnd(_undo); renderHolTable(); renderHolCounter();
   if(_yrNote && typeof _toast==='function') _toast(_yrNote, 'info');
@@ -53849,7 +53967,9 @@ async function deleteHoliday(id){
   if(!_adminOnly('delete holiday assignment'))return;
   const h=S.holidays.find(x=>x.id===id);
   if(!h) return;
-  if(typeof _canEditDate==='function' && !_canEditDate(h.date)) return;
+  if(!_holCanEditRows([h])) return;   // rs-v145: also the month of its IR call record
+  // rs-v145: what the dialog shows — who, which holiday and pool, which days. Delete acts on that or on nothing.
+  const _shown=(x=>`${x.physId}|${x.group}|${x.name}|${+x.year}|`+_holBlockRowsOf(x).map(r=>r.id+':'+r.date).join(','))(h);
   const scopeHtml=_holScopeHtml(h,'✕');
   const ok = (typeof _rsConfirm === 'function')
     ? await _rsConfirm({
@@ -53861,10 +53981,18 @@ async function deleteHoliday(id){
     : confirm(scopeHtml?`Delete ${pname(h.physId)}'s whole ${h.name} block (${_holFmtDates(_holBlockRowsOf(h).map(r=>r.date),true)})?`:'Delete this assignment?');
   if(!ok) return;
   // the rows as they are now (the dialog was open; another session's save may have landed)
-  const cur=S.holidays.find(x=>x.id===id); if(!cur) return;
+  const cur=S.holidays.find(x=>x.id===id);
+  // rs-v145: another device's save landed while the dialog was open and the block is no longer what it named
+  // (↔ gave it to someone else, a day was added or removed): nothing is deleted. Delete deleted whoever held
+  // the row by then — a physician the dialog never named, and their IR call.
+  if(!cur||`${cur.physId}|${cur.group}|${cur.name}|${+cur.year}|`+_holBlockRowsOf(cur).map(r=>r.id+':'+r.date).join(',')!==_shown){
+    if(typeof _toast==='function') _toast(`That holiday assignment changed while the dialog was open (on another device or by another admin), so nothing was deleted. Check it and try again.`,'warn');
+    if(document.getElementById('hol-tbody')) renderHolTable();
+    return;
+  }
   const rows=scopeHtml?_holScopeRows(cur,_holScopePick):[cur];
   if(!rows.length) return;
-  if(typeof _canEditDate==='function' && rows.some(r=>!_canEditDate(r.date))) return;
+  if(!_holCanEditRows(rows)) return;
   const _undo=_holUndoBegin('delete holiday assignment');   // one undo step: the state before the first write
   // Audit trail (rs-v141): on 2026-11-30 a Thanksgiving holder's assignment went and nothing recorded it.
   if(typeof _audit==='function') _audit('holiday.delete',{id:cur.id, ids:rows.map(r=>r.id), name:cur.name, year:cur.year, date:cur.date, dates:rows.map(r=>r.date), physId:cur.physId, group:cur.group,
@@ -53926,6 +54054,32 @@ function _syncHolIRDates(physId, dates, holName, pool){
   dates.forEach(date=>{
     _syncHolidayToIRCall(physId, date, holName, pool);
   });
+  _holDropMondayRegular(physId, dates, holName, pool);
+}
+// rs-v145 — a holiday's own Monday (Memorial Day, Labor Day) rides on the Fri→Mon weekend record. A REGULAR
+// daily call of that pool on the Monday — built before the holiday had a slot in the pool — stayed next to
+// the holiday call: two physicians on call on the holiday Monday (or the holder on both), the regular one
+// counted as regular call, nobody told, and the builder now reads the Monday as a holiday day it never fills.
+// When the pool's holiday weekend record of that Friday is on the calendar, it goes — on record and named,
+// like any regular call a holiday call takes the place of (_holReplacedRegular). Hand operations only (a
+// holder put on, or joining, the slot); a load leaves the calendar as it is.
+function _holDropMondayRegular(physId, dates, holName, pool){
+  const g=_holIRCallGroupOf(_physById(physId), pool);
+  if(!g) return;
+  (dates||[]).forEach(d=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(d||''))||parseDateLocal(d).getDay()!==1) return;
+    const fri=addDays(d,-3);
+    if(!(S.irCalls||[]).some(c=>c.irGroup===g&&c.callType==='weekend'&&c.date===fri&&_isHolidaySyncedCall(c))) return;
+    const out=(S.irCalls||[]).filter(c=>c.irGroup===g&&c.callType==='daily'&&c.date===d&&!_isHolidaySyncedCall(c));
+    if(!out.length) return;
+    out.forEach(c=>{
+      const rec={physId:c.physId, date:c.date, callType:c.callType, irGroup:c.irGroup, notes:c.notes||'', by:physId, holiday:holName};
+      _holReplacedRegular.push(rec); if(_holReplacedRegular.length>200) _holReplacedRegular.shift();
+      if(typeof _audit==='function') _audit('holiday.replacedRegularCall', rec);
+    });
+    const ids=new Set(out.map(c=>c.id));
+    S.irCalls=S.irCalls.filter(c=>!ids.has(c.id));
+  });
 }
 // The same for a holder who JOINS a call slot (↔ Reassign, ✏ Edit, a block completed or extended, the draw):
 // each slot goes to them unless another physician who holds it (an assignment of the pool, any holiday) is
@@ -53944,6 +54098,7 @@ function _holSyncIRDatesKeep(physId, dates, holName, pool){
     if(s&&s.holders.some(x=>x.physId!==physId&&x.call)) return;
     _syncHolidayToIRCall(physId, date, holName, pool);
   });
+  _holDropMondayRegular(physId, dates, holName, pool);
 }
 
 // ── Holiday: the IR calendar mirror follows the pool (rs-v144) ───────────────────
@@ -53984,6 +54139,7 @@ function _holRowPool(h){
 // A slot is a conflict when it has more holders than it takes: one, unless every holder holds it through the
 // same holiday and that holiday asks more than one physician of the pool (Define Holidays → IR slots; the
 // draw fills them all). The IR calendar still holds one call per pool and slot: the winner's.
+// s.manned (rs-v145): a holder is on the call, or the winner can be put on it (an IR call physician).
 function _holIRSlotPlan(){
   const map=new Map();
   (S.holidays||[]).forEach(h=>{
@@ -54012,13 +54168,22 @@ function _holIRSlotPlan(){
     s.holders.sort((a,b)=>a.physId-b.physId);         // a stable order for every list that names them
     const has=s.holders.filter(x=>x.call), can=s.holders.filter(x=>_irCallPhys(_physById(x.physId)));
     const w=s.winner=has.length?latest(has):latest(can.length?can:s.holders);
+    // rs-v145: is anybody on this slot's call, or can the mirror put the winner on it? Not when every holder
+    // left has no IR FTE and no call-FTE rows and no call there (their colleague on the call left, or ✕ took
+    // that one's block): nobody is on holiday call, and the views say so instead of "held by" (_holIRSlotInfo,
+    // _holOpenIRCall). The winner stays in the plan — the mirror files nothing for them, as before.
+    s.manned=!!(w.call||can.length);
     s.slots=1;
     if(s.holders.length>1){
-      const ks=new Set(s.holders.flatMap(x=>x.rows.map(r=>(r.name||'')+'|'+(+r.year))));
-      if(ks.size===1){
+      // rs-v145: the holidays EVERY holder holds on this slot — one of them may also hold another holiday on
+      // it ("Black Friday" next to a two-slot Thanksgiving); the slot takes as many holders as the biggest of
+      // those asks. It counted only when all the rows named one holiday, and a second holiday on the slot
+      // made two rightful holders of a two-slot Thanksgiving a conflict again.
+      let common=null;
+      s.holders.forEach(x=>{ const k=new Set(x.rows.map(r=>(r.name||'')+'|'+(+r.year))); common=common?new Set([...common].filter(q=>k.has(q))):k; });
+      if(common&&common.size){
         if(!defBy){ defBy=new Map(); (S.holidayDefs||[]).forEach(d=>{ if(d&&!defBy.has((d.name||'')+'|'+(+d.year))) defBy.set((d.name||'')+'|'+(+d.year),d); }); }
-        const d=defBy.get([...ks][0]);
-        if(d) s.slots=Math.max(1,_irHolSlotsFor(d,s.pool)||0);
+        common.forEach(k=>{ const d=defBy.get(k); if(d) s.slots=Math.max(s.slots,_irHolSlotsFor(d,s.pool)||0); });
       }
     }
     s.conflict=s.holders.length>s.slots;
@@ -54068,7 +54233,11 @@ async function holConflictKeep(pool, callType, callDate, physId){
   const keep=s.holders.find(x=>x.physId===physId); if(!keep) return;
   const lose=s.holders.filter(x=>x!==keep);
   const rows=lose.flatMap(x=>x.rows);
-  if(typeof _canEditDate==='function' && rows.some(r=>!_canEditDate(r.date))) return;
+  // rs-v145: also the month of the call record itself (a Sat–Mon slot is dated the Friday before)
+  if(!_holCanEditRows(rows)) return;
+  // rs-v145: the rows the dialog names — Keep removes those, or nothing (below)
+  const _sig=list=>list.map(r=>`${r.id}:${r.physId}:${r.date}:${r.group}`).sort().join(',');
+  const _shown=_sig(rows);
   const txt=lose.map(x=>`${pname(x.physId)}'s ${x.names.map(n=>`“${n}”`).join(', ')} assignment for ${_holFmtDates(x.dates,true)}`).join('; ');
   const body=`${pname(physId)} keeps IR ${pool}, ${_holIRSlotWords(callType,callDate)}. This removes ${txt}. Any other days they hold stay as they are.`;
   const ok=(typeof _rsConfirm==='function')
@@ -54077,6 +54246,14 @@ async function holConflictKeep(pool, callType, callDate, physId){
   if(!ok) return;
   const now=_holIRSlotPlan().get(pool+'|'+callType+'|'+callDate);       // the dialog was open: re-read
   if(!now||!now.holders.some(x=>x.physId===physId)) return;
+  // rs-v145: another device's save landed while the dialog was open and the holders it would remove are not
+  // the ones it named (↔ gave a block to someone else, a day was added or removed): nothing is removed. It
+  // removed every holder other than the one kept — a physician the owner never saw in the dialog.
+  if(_sig(now.holders.filter(x=>x.physId!==physId).flatMap(x=>x.rows))!==_shown){
+    if(typeof _toast==='function') _toast('The holders of that holiday call changed while the dialog was open (on another device or by another admin), so nothing was removed. Check the notice again and pick.','warn');
+    renderHolTable();
+    return;
+  }
   const ids=new Set(now.holders.filter(x=>x.physId!==physId).flatMap(x=>x.rows.map(r=>r.id)));
   if(!ids.size) return;
   const _undo=_holUndoBegin('settle holiday call conflict');
@@ -54094,6 +54271,9 @@ async function holConflictKeep(pool, callType, callDate, physId){
 }
 // What holiday call says about one IR call slot of one pool (the week grid, the manual add paths):
 // null — a regular slot; else { pool, callType, callDate, names (holidays), holders, winner, conflict }.
+// rs-v145: winner is null when nobody is on the call and nobody can be put on it (every holder left has no IR
+// FTE and no call-FTE rows): idle names that holder. It read "held by" them, refused a regular call, and the
+// banner and Unfilled Slots were silent, while nobody was on IR holiday call.
 // A slot is holiday call when a definition WITH slots for the pool holds one of its days, or an assignment
 // of that pool is filed on it.
 function _holIRSlotInfo(g, callType, callDate, plan){
@@ -54102,7 +54282,7 @@ function _holIRSlotInfo(g, callType, callDate, plan){
   const s=(plan||_holIRSlotPlan()).get(g+'|'+callType+'|'+callDate)||null;
   if(!defs.length&&!s) return null;
   return {pool:g, callType, callDate, defs, names:[...new Set(defs.map(d=>d.name).concat(s?s.holders.flatMap(x=>x.names):[]))],
-    holders:s?s.holders:[], winner:s?s.winner:null, conflict:!!(s&&s.conflict)};
+    holders:s?s.holders:[], winner:s&&s.manned?s.winner:null, idle:s&&!s.manned?s.winner:null, conflict:!!(s&&s.conflict)};
 }
 // The same for one calendar DATE (a weekday cell): Tue–Thu is its own daily slot; a Monday is holiday call
 // only when the holiday holds that Monday itself (Memorial Day, Labor Day — the Fri→Mon record covers it);
@@ -54127,6 +54307,7 @@ function _holIRBlockAsk(g, callType, date){
     alert(`${when} is holiday call for IR ${g} (${what}), held by ${pname(info.winner.physId)}. Holiday call is changed on Holiday Call → Assignments, not here.`);
     return false;
   }
+  if(info.idle) return confirm(`${when} is holiday call for IR ${g} (${what}), held by ${pname(info.idle.physId)} — who has no IR FTE or call FTE now, so nobody is on that call.\n\nWho holds it is changed on Holiday Call → Assignments (↔ Reassign). A regular call put here does not count as the holiday.\n\nAdd a regular call anyway?`);
   return confirm(`${when} is holiday call for IR ${g} (${what}) — not assigned yet.\n\nHoliday call is assigned on Holiday Call → Assignments (or Auto-Assign there). A regular call put here does not count as the holiday, and whoever is given the holiday later takes its place.\n\nAdd a regular call anyway?`);
 }
 // A holiday call on the IR call list / week grid that a current holiday assignment stands behind: it is
@@ -54154,8 +54335,9 @@ function _holGoAssignments(){
 // IR holiday call of a definition that nobody holds — for Unfilled Slots (rs-v144). One entry per pool the
 // holiday gives a slot (_irHolSlotsFor) that has fewer holders than slots, and one per holder of only part of
 // the block whose missing days nobody else holds:
-//   { pool, kind:'open'|'partial', dates (the days nobody is on holiday call for), block, open, slots,
-//     physId + held (partial) }.
+//   { pool, kind:'open'|'partial'|'idle', dates (the days nobody is on holiday call for), block, open, slots,
+//     physId + held (partial, idle) }. idle (rs-v145): a holder nobody is or can be put on the call for — they
+//     have no IR FTE and no call-FTE rows now, and nobody else of the slot is on it.
 // A pool nobody holds THIS holiday for is not open on the days its call slot is held through another
 // holiday (this season's Dec 31 is held through "New Year's Eve" and through "NY"). Reads only.
 function _holOpenIRCall(def, plan){
@@ -54166,16 +54348,27 @@ function _holOpenIRCall(def, plan){
     const slots=_irHolSlotsFor(def,g);
     if(!(slots>0)) return;
     const pool='IR-'+g, hs=_holPoolHolders(def,pool), open=slots-hs.length;
+    // rs-v145: a slot counts as held only when somebody is (or can be put) on its call (s.manned)
+    const manned=d=>{ const sl=_holIRCallSlot(d), s=plan.get(g+'|'+sl.callType+'|'+sl.callDate); return !!(s&&s.manned); };
     if(open>0){
       if(hs.length) out.push({pool:g, kind:'open', dates:block, block, open, slots});
       else {
-        const bare=block.filter(d=>{ const sl=_holIRCallSlot(d); return !plan.has(g+'|'+sl.callType+'|'+sl.callDate); });
+        const bare=block.filter(d=>!manned(d));
         if(bare.length) out.push({pool:g, kind:'open', dates:bare, block, open, slots});
       }
     }
     hs.filter(x=>x.partial).forEach(x=>{
-      const miss=x.missing.filter(d=>_holDateOpen(def,pool,d,x.physId));
+      // rs-v145: a day they lack on a call slot they are on through a day they hold (Sun of a Thu + Sat holder:
+      // the Fri→Mon record) has them on holiday call — not "nobody"
+      const mine=new Set(x.dates.map(d=>{ const sl=_holIRCallSlot(d); return sl.callType+'|'+sl.callDate; }));
+      const miss=x.missing.filter(d=>{ const sl=_holIRCallSlot(d); return !(mine.has(sl.callType+'|'+sl.callDate)&&manned(d))&&_holDateOpen(def,pool,d,x.physId); });
       if(miss.length) out.push({pool:g, kind:'partial', dates:miss, block, physId:x.physId, held:x.dates});
+    });
+    // rs-v145: a holder nobody can put on the call (no IR FTE, no call-FTE rows, no call there) — their days are
+    // on nobody's call
+    hs.filter(x=>!x.history).forEach(x=>{
+      const idle=x.dates.filter(d=>!manned(d));
+      if(idle.length) out.push({pool:g, kind:'idle', dates:idle, block, physId:x.physId, held:x.dates});
     });
   });
   return out;
@@ -54273,8 +54466,9 @@ function _holIRGridNoteHtml(info, o){
   const e=escHtml, names=info.names.length?info.names.map(e).join(' / '):'Holiday';
   const link=`<a href="#" class="irb-hol-link" onclick="_holGoAssignments();return false" style="color:inherit;text-decoration:underline">Holiday Call → Assignments</a>`;
   let line;
-  if(info.conflict) line=`&#9888; two holders: ${info.holders.map(x=>pnameHtml(x.physId)).join(' and ')} — the IR calendar shows ${pnameHtml(info.winner.physId)}. Pick one on ${link}.`;
+  if(info.conflict) line=`&#9888; two holders: ${info.holders.map(x=>pnameHtml(x.physId)).join(' and ')} — ${info.winner?`the IR calendar shows ${pnameHtml(info.winner.physId)}`:'none of them has IR FTE or call FTE now, so nobody is on this call'}. Pick one on ${link}.`;
   else if(info.winner) line=`held by <strong>${pnameHtml(info.winner.physId)}</strong>${o.span?' (Fri→Mon holiday weekend call)':''}. Change it on ${link}.`;
+  else if(info.idle) line=`<strong>held by ${pnameHtml(info.idle.physId)}, who has no IR FTE or call FTE now — nobody is on this holiday call.</strong> Change it on ${link}.`;
   else line=`<strong>holiday call — not assigned yet.</strong> Assign it on ${link}.`;
   return `<div class="irb-hol-note" style="font-size:10px;line-height:1.35;font-weight:400;max-width:${o.span&&!o.cell?'none':'240px'};background:var(--purple-bg,#f3e8ff);color:var(--purple-t,#6b21a8);border-radius:4px;padding:3px 5px;margin-bottom:4px">🏖 <strong>${names}</strong> — ${line}</div>`;
 }
@@ -54365,9 +54559,12 @@ function _resyncAllHolidaysCore(){
   // procedure shift. A paired shift an earlier build made for the one who is not on call is taken back
   // (once: after that a load of the same facts writes nothing).
   Object.values(irBatches).forEach(b => { irCount += b.dates.length; });
+  // rs-v145: for every holder who is not on the call — also the second holder of a pool with two holiday slots
+  // (no conflict there, but the IR calendar still holds one call: the Assign form put the second holder on it,
+  // and the first kept the paired shift of a call they no longer had, for good).
   _holIRSlotPlan().forEach(s => {
     _syncHolidayToIRCall(s.winner.physId, s.winner.date, s.winner.name, s.pool);
-    if(s.conflict && s.callType === 'daily') s.holders.forEach(x => {
+    if(s.holders.length > 1 && s.callType === 'daily') s.holders.forEach(x => {
       if(x !== s.winner) _holDropPairedShift(x.physId, s.callDate, 'Auto-paired with IR call (holiday-sync)');
     });
   });
@@ -54740,6 +54937,7 @@ function previewHolRandom(){
   const defs=_defsAll.filter(d=>!_pastDefs.includes(d));
   const _pastNote=_pastDefs.length?`<div class="note ni mt8" style="font-size:11px">Already over — not drawn: ${_pastDefs.map(d=>`${escHtml(d.name)} (${escHtml(_holFmtDates(d.dates,true))})`).join(', ')}. A holiday dated before today stays as it was worked; add an assignment by hand on the Assignments tab if one is missing.</div>`:'';
   const _heldNotes=[];   // pools left out because another definition already holds those days (below)
+  const _lockedNotes=[];   // rs-v145: pools left out because a day (or its IR call record) is in a locked month
   if(!defs.length){
     document.getElementById('haa-box').innerHTML=
       (_defsAll.length?`<div class="note ni">Every ${year} holiday is already over: nothing to draw.</div>`
@@ -54868,12 +55066,23 @@ function previewHolRandom(){
       // (a Sat or Sun is that weekend's Friday-dated record).
       { const _isIRg=/^IR-/.test(grp);
         const _staffed=grp==='DR'?(_holNeedsActive()||(def.drSlots||0)>0):slotsFor(def,grp)>0;
+        // rs-v145: a day in a locked month (Settings → lock) — for an IR pool also its IR call record's month —
+        // is not drawn. Every hand operation refuses to write there; Apply wrote the assignments, replaced the
+        // regular IR call and cleared the DR shifts of a closed month.
+        const _lk=_staffed?(def.dates||[]).filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(String(d||''))&&_holDayLocked(grp,d)):[];
+        if(_lk.length){ _lockedNotes.push(`${escHtml(def.name)} [${escHtml(labelOf(grp))}] — ${escHtml(_holFmtDates(_lk,true))}`); return; }
         if(_staffed&&!(S.holidays||[]).some(h=>h&&h.group===grp&&h.name===def.name&&+h.year===+def.year)){
           const _slotKey=d=>{ if(!_isIRg) return d; const sl=_holIRCallSlot(d); return sl.callType+'|'+sl.callDate; };
           const _mine=new Set((def.dates||[]).map(_slotKey));
           const _other=(S.holidays||[]).find(h=>h&&h.group===grp&&h.date&&!(h.name===def.name&&+h.year===+def.year)
             &&!String(h.notes||'').startsWith('Imported history')&&_mine.has(_slotKey(h.date)));
           if(_other){ _heldNotes.push(`${escHtml(def.name)} [${escHtml(labelOf(grp))}] — ${escHtml(_holFmtDates([_other.date],true))} is ${pnameHtml(_other.physId)}'s through “${escHtml(_other.name)}”`); return; }
+          // rs-v145: …or drawn in THIS run for another holiday ("New Year's Eve" and "NY" both hold Thu Dec 31):
+          // each definition saw only stored rows, so the draw put two physicians on one IR call slot (and 2 + 2
+          // DR holders on a day that needs 2), and the conflict notice appeared only after Apply.
+          const _drawn=preview.find(a=>a.group===grp&&a.defId!==def.id&&(a.dates||[]).some(d=>_mine.has(_slotKey(d))));
+          if(_drawn){ const _d=(_drawn.dates||[]).find(d=>_mine.has(_slotKey(d)));
+            _heldNotes.push(`${escHtml(def.name)} [${escHtml(labelOf(grp))}] — ${escHtml(_holFmtDates([_d],true))} is drawn in this run for ${pnameHtml(_drawn.physId)} through “${escHtml(_drawn.defName)}”`); return; }
         }
       }
       _holPoolHolders(def, grp).filter(x=>x.partial).forEach(x=>{
@@ -55077,11 +55286,13 @@ function previewHolRandom(){
   if(gaps.length) html+=`<div class="note nw mt8" >⚠ ${gaps.length} gap(s): ${escHtml(gaps.join(', '))}</div>`;
   if(!preview.length&&!gaps.length) html=_partialNotes.length
     ? '<div class="note nw">Nothing to draw: no slot is open — but not every holder holds the whole block (below).</div>'
+    : _lockedNotes.length ? '<div class="note nw">Nothing drawn: what is open is in a locked month (below).</div>'
     : '<div class="note ns">All holiday slots are already assigned.</div>';
   // rs-v144: a holder of only part of a block keeps the slot; say what is not covered and how to fix it.
   if(_partialNotes.length) html+=`<div class="note nw mt8 hol-partial-note" style="font-size:11px">Held only in part — not drawn again: ${[...new Set(_partialNotes)].join('; ')}. `
     +(_partialOpen?`Whoever holds a holiday holds its whole block: <strong>Fix now</strong> gives a holder the open days dated today or later; ↔ Reassign or ✕ on the Assignments tab changes who holds it.`:`Nothing is open: the block is held by more than one physician.`)+`</div>`;
   if(_heldNotes.length) html+=`<div class="note ni mt8" style="font-size:11px">Not drawn again — those days are already held through another holiday: ${[...new Set(_heldNotes)].join('; ')}.</div>`;
+  if(_lockedNotes.length) html+=`<div class="note nw mt8 hol-locked-note" style="font-size:11px">In a locked month — not drawn: ${[...new Set(_lockedNotes)].join('; ')}. A locked month is not written (for IR, the month of the call record counts too: a Sat–Mon day is filed on the Friday before). Unlock it in Settings to draw it.</div>`;
   html+=_pastNote+_nyNote+_nyNote2+_nyNote3;
   // rs-v141: a holiday of this draw without its weekend — say it first, with the fix.
   html=_holAlignWarnHtml(year,'Until it is fixed this draw hands out the holiday without those days, and they go to regular call.')+html;
@@ -55130,11 +55341,22 @@ async function applyHolRandom(){
     return true;
   };
   if(_staleSlots()) return;
+  // rs-v145: a month locked since the preview (Settings → lock, here or on another device) is not written.
+  const _lockedNow = () => {
+    const names = [...new Set(_holRandomPreview.filter(a => (a.dates||[]).some(d => _holDayLocked(a.group, d))).map(a => `${a.defName} [${_holPoolLabel(a.group)}]`))];
+    if(!names.length) return false;
+    _holRandomPreview = [];
+    const box = document.getElementById('haa-box');
+    if(box) box.innerHTML = `<div class="note nw">${escHtml(names.join(', '))}: ${names.length === 1 ? 'it is' : 'they are'} in a month locked after this preview (Settings → lock), so nothing was applied. Run the preview again.</div>`;
+    const wrap = document.getElementById('haa-apply-wrap'); if(wrap) wrap.style.display = 'none';
+    return true;
+  };
+  if(_lockedNow()) return;
   // Pre-bulk backup so a re-roll-then-apply mistake is recoverable.
   if(typeof _snapshotBeforeBulk === 'function'){
     try{ await _snapshotBeforeBulk('holiday-auto'); }catch(_){}
   }
-  if(_stale() || _staleSlots()) return;   // changed by another session while the backup was taken
+  if(_stale() || _staleSlots() || _lockedNow()) return;   // changed by another session while the backup was taken
 
   // Capture assignments for notification AFTER the loop runs (to group dates per physician+holiday)
   const notifByPhys = {}; // physId → [{name, group, dates:[]}]
