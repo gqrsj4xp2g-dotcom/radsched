@@ -3,6 +3,8 @@ create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 select no_plan();
 
+insert into auth.users(id, raw_app_meta_data) values
+  ('00000000-0000-4000-8000-000000000001', '{"role":"admin","practiceId":"backup-test-a"}');
 insert into public.practices(id,name) values ('backup-test-a','Backup test A'), ('backup-test-b','Backup test B');
 insert into public.radscheduler(id,data) values
   ('backup-test-a','{"physicians":[],"drShifts":[{"id":1}],"newField":"preserve","savedAt":"2026-01-01T00:00:00Z"}'),
@@ -46,6 +48,47 @@ select is((select count(*) from public.radscheduler where id='backup-test-b'),0:
 select lives_ok($$select public.rs_capture_practice_backup('backup-test-a','manual')$$,'MFA admin can capture own practice');
 select throws_ok($$select public.rs_capture_practice_backup('backup-test-b','manual')$$,'42501','Practice administrator MFA required','manual capture rejects another practice');
 reset role;
+
+-- Keep the signed claims untouched while the authoritative identity changes.
+update auth.users set raw_app_meta_data='{"role":"admin","practiceId":"backup-test-b"}'
+ where id='00000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select is((select count(*) from public.radscheduler_backups where practice_id in ('backup-test-a','backup-test-b')),
+  0::bigint,'stale admin claims authorize neither the old nor the new practice');
+select throws_ok($$select public.rs_capture_practice_backup('backup-test-a','after-transfer')$$,
+  '42501','Practice administrator MFA required','transferred admin cannot capture the former practice');
+reset role;
+update auth.users set raw_app_meta_data='{"role":"user","practiceId":"backup-test-a"}'
+ where id='00000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select is((select count(*) from public.radscheduler_backups where practice_id='backup-test-a'),
+  0::bigint,'demoted member loses backup reads before JWT expiry');
+select throws_ok($$select public.rs_capture_practice_backup('backup-test-a','after-demotion')$$,
+  '42501','Practice administrator MFA required','demoted member cannot capture a new backup');
+reset role;
+update auth.users set raw_app_meta_data='{"role":"superuser","practiceId":"backup-test-a"}'
+ where id='00000000-0000-4000-8000-000000000001';
+set local role authenticated;
+set local "request.jwt.claims" = '{"sub":"00000000-0000-4000-8000-000000000001","aal":"aal2","app_metadata":{"role":"superuser","practiceId":"backup-test-a"}}';
+select ok(exists(select from public.radscheduler_backups where practice_id='backup-test-b'),
+  'current MFA superuser retains recovery-point access across practices');
+select lives_ok($$select public.rs_capture_practice_backup('backup-test-a','superuser')$$,
+  'current MFA superuser can capture a recovery point');
+reset role;
+update auth.users set raw_app_meta_data='{"role":"admin","practiceId":"backup-test-a"}'
+ where id='00000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select is(public.rs_backup_can_manage('backup-test-b'), false, 'loss of superuser scope takes effect immediately');
+reset role;
+update auth.users set banned_until=now()+interval '1 hour'
+ where id='00000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select is((select count(*) from public.radscheduler_backups where practice_id='backup-test-a'),
+  0::bigint,'suspended account cannot read its former practice backups');
+select throws_ok($$select public.rs_capture_practice_backup('backup-test-a','while-banned')$$,
+  '42501','Practice administrator MFA required','suspended account cannot capture recovery points');
+reset role;
+update auth.users set banned_until=null where id='00000000-0000-4000-8000-000000000001';
 
 -- The service performs one RPC. Exercise the verified actor's transaction,
 -- including a real database fault injected at the required audit write.
