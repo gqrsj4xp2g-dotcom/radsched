@@ -16170,7 +16170,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v147';
+const _SW_VERSION = 'rs-v148';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18012,8 +18012,10 @@ function _callFteParseCell(raw){
 // memo: {} reused within one build.
 // own (weekday call within the own pool, Settings switch): {U, S} = _irOwnPoolShares up to the end of the period /
 // up to the day before it (S null: the period starts the year). Each other pool then keeps back their own-pool
-// share of it in the period, rounded up — the share their weekday limit is made of. The split of the maximum by
-// call FTE (above) is not that share: a pool with less than 1.0 call FTE in all is held to the Settings weekday
+// share of it in the period, NOT rounded up (rs-v148) — the share their weekday limit is made of. It may be a
+// fraction: the builder caps at its share under pm − reserve rounded up, Rebalance at count < room, so the pool
+// built first can use the limit's rounding up and the pool built later gets what is left, as in rs-v146. The split
+// of the maximum by call FTE (above) is not that share: a pool with less than 1.0 call FTE in all is held to the Settings weekday
 // maximum (rs-v147), so it kept back far too much and the pool built first was left open (North 42 of a 68 share).
 function _cfteReserve(p, g, kind, pm, done, start, end, year, list, memo, own){
   if(!isFinite(pm) || !_cfteRowsOf(p)) return 0;
@@ -18025,8 +18027,13 @@ function _cfteReserve(p, g, kind, pm, done, start, end, year, list, memo, own){
   others.forEach(o => {
     const have = (S.irCalls||[]).filter(c => c.physId === p.id && c.irGroup === o && c.callType === kind && c.date >= start && c.date <= end && !_isHolidaySyncedCall(c)).length;
     if(own){
+      // NOT rounded up on its own (rs-v148): the limit is the SUM of their pools' shares rounded up ONCE, so keeping
+      // back ⌈share of o⌉ left the pool built first ⌈a+b⌉ − ⌈b⌉ — ⌊a⌋ whenever the two fractions come to 1 or less —
+      // and, when everyone in it has a second pool, its remainder open (North 3 weekdays a year, 0 in rs-v146).
+      // The two parts now add up to the one rounded limit; the pool built later gets what is left, as in rs-v146.
+      // Snapped to 1e-9: float noise just under a whole number must not leave Rebalance's room a hair above it.
       const sh = t => (((t || {})[p.id] || {}).byGroup || {})[o] || 0;
-      r += Math.max(0, Math.ceil(sh(own.U) - sh(own.S) - 1e-9) - have);
+      r += Math.max(0, Math.round((sh(own.U) - sh(own.S) - have) * 1e9) / 1e9);
       return;
     }
     const k = o + '|' + kind, M = memo || {};
@@ -19093,7 +19100,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v147';
+const _RS_HTML_BUILD = 'rs-v148';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -48769,14 +48776,19 @@ function previewIRAA(){
 
       left.sort().forEach(date => {
         const reasons = {}; let limited = false;
+        // rs-v148: a day this pool is held to the Settings weekday maximum on (less than 1.0 call FTE in all) is open by
+        // that rule whatever else is in the way that day — counted so, as Unfilled Slots counts it — and a holder at
+        // their share of those days gets that reason before back-to-back, vacation or a call elsewhere.
+        const thinDay = gPhys.some(p => { const T = (_L(p, kind) || {}).thin; return !!T && T.days.has(date); });
         gPhys.forEach(p => {
-          const r = wbG(p, date, kind, g, false);
+          const r = _thinOk(p, kind, date) ? wbG(p, date, kind, g, false) : '';
           if(r) reasons[p.id] = r;
           else { reasons[p.id] = limitReason(p, kind, date); limited = true; }
         });
+        if(thinDay) limited = true;
         const breakdown = gPhys.map(p => `${p.last}=${reasons[p.id]}`).join(', ');
         _cpPend.push({ g, kind, date, row: `${isW ? 'Wknd ' : ''}${date} ${g} [${breakdown}]`, meta: { date, kind, group: g, limited,
-          thin: Object.values(reasons).some(r => /^held to the Settings weekday maximum/.test(r)),
+          thin: thinDay,
           maxed: Object.values(reasons).some(r => /^at (Settings maximum|weekday limit)/.test(r)),
           paced: Object.values(reasons).some(r => /^at (Settings maximum|weekday limit) for this point/.test(r)) } });
       });
@@ -50290,7 +50302,7 @@ function previewIRRebalance(){
 
   // ── END Procedure Shifts path ─────────────────────────────────────────────
 
-  const plan={daily:[],weekend:[],swapsD:0,swapsW:0,failedD:[],failedW:[]};
+  const plan={daily:[],weekend:[],swapsD:0,swapsW:0,failedD:[],failedW:[],thinD:{}};
 
   // ── Back-to-back checks against assignments already placed in this plan ──
   function inPlanAdjacent(pid, date, assignments, callType){
@@ -50437,6 +50449,8 @@ function previewIRRebalance(){
       // no room left on the days held to the Settings weekday maximum (this plan's picks there + those still ahead)
       thinFull:(p,d)=>{ const T=thin[p.id]; if(!T||!T.days.has(d)) return false;
         return plan[kind].filter(a=>a.physId===p.id&&a.irGroup===g&&T.days.has(a.date)).length+(holder[d]===p.id?0:T.ahead)>=T.room; },
+      // a day this pool is held to the Settings weekday maximum on (rs-v148: the preview says why such a date stays open)
+      thinDay:d=>Object.values(thin).some(T=>T.days.has(d)),
     };
   };
 
@@ -50447,7 +50461,7 @@ function previewIRRebalance(){
     ? months.flatMap(ym=>buildCal(ym).filter(c=>c.day&&c.dow===5)).map(c=>c.date).filter(fri=>!S.irCalls.some(c=>c.callType==='weekend'&&c.irGroup===g&&c.date===fri&&inPeriod(c.date)&&(c.notes||'').includes('(Holiday)'))&&!_irHolidayWeekend(fri, g)).sort()
     : months.flatMap(ym=>buildCal(ym).filter(c=>c.day&&c.dow>=1&&c.dow<=4&&!_irHolidayWeekday(c.date, g))).map(c=>c.date).filter(d=>!S.irCalls.some(c=>c.callType==='daily'&&c.irGroup===g&&c.date===d&&inPeriod(c.date)&&(c.notes||'').includes('(Holiday)'))).sort();
   const _irrPlanAll=()=>{
-  irrLim={}; _irrS2=[]; _irrDoneG=new Set(); Object.assign(plan,{daily:[],weekend:[],swapsD:0,swapsW:0,failedD:[],failedW:[]});
+  irrLim={}; _irrS2=[]; _irrDoneG=new Set(); Object.assign(plan,{daily:[],weekend:[],swapsD:0,swapsW:0,failedD:[],failedW:[],thinD:{}});
   groups.forEach(g=>{
     const gPhys=_irrMem(g);
     if(!gPhys.length){
@@ -50566,6 +50580,7 @@ function previewIRRebalance(){
           if(isSwap) plan.swapsD++;
         } else {
           plan.failedD.push(date);
+          if(!orig&&_limD.thinDay(date)) plan.thinD[g]=(plan.thinD[g]||0)+1;   // rs-v148: open by the thin-pool rule
           if(!orig||!gPhys.some(p=>p.id===orig.physId)) _irrS2.push({g,kind:'daily',date,orig:orig||null});
           if(orig){
             const e={physId:orig.physId,date,callType:'daily',irGroup:g,site:'',notes:orig.notes,
@@ -50935,8 +50950,12 @@ function previewIRRebalance(){
   }
   if(totalFailed){
     const allFailed=[...plan.failedD,...plan.failedW].sort();
-    html+=`<div class="note nw mb12" >⚠ ${totalFailed} date(s) left as they are — nobody else can take them inside the rules (vacation, back-to-back, physician rules) and the limits (fair share, Settings maximum):<br>
-      <span class="fs-xs">${allFailed.join(', ')}</span></div>`;
+    // rs-v148: weekdays open on days a pool is held to the Settings weekday maximum (less than 1.0 call FTE in all) —
+    // said as the Auto-Assign preview and Unfilled Slots say it.
+    const _thinR=Object.entries(plan.thinD||{}).filter(([,n])=>n>0), _mbD=_irCallMaxBase('daily');
+    const _thinTxt=!_thinR.length?'':`<br>${_thinR.map(([g,n])=>`<strong>${escHtml(g)}:</strong> ${n} of these ${n===1?'is a weekday':'are weekdays'} nobody holds on days it has less than 1.0 call FTE in all`).join('<br>')} — each holder's share of those days is held to the Settings weekday maximum${isFinite(_mbD)?` (${_mbD} a year per 1.0 call FTE)`:''} \u00d7 their call FTE there, and the rest stays open. Raise that maximum under Settings \u2192 FTE Caps, or give someone call FTE in that pool.`;
+    html+=`<div class="note nw mb12" >⚠ ${totalFailed} date(s) left as they are (with whoever holds them now, or open) — nobody else can take them inside the rules (vacation, back-to-back, physician rules) and the limits (fair share, Settings maximum):<br>
+      <span class="fs-xs">${allFailed.join(', ')}</span>${_thinTxt}</div>`;
   }
 
   document.getElementById('irr-preview').innerHTML=html;

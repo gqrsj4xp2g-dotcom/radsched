@@ -933,9 +933,89 @@ test('switch on: the Auto-Assign preview and Unfilled Slots say a thin pool\'s o
   }, FN);
   expect(r.westOpen).toBeGreaterThan(150);
   expect(r.text).toMatch(/\d+ weekday slots are open because Western has less than 1\.0 call FTE in all on those days: each holder's share of them is held to the Settings weekday maximum \(30 a year per 1\.0 call FTE\) × their call FTE there/);
-  expect(r.text).toMatch(/Western [^\n]*=held to the Settings weekday maximum in Western \(8 of 8/);
+  // every open Western weekday is a day the pool is held to the maximum, whatever the row's reason (rs-v148)
+  expect(+r.text.match(/(\d+) weekday slots are open because Western has less than 1\.0 call FTE/)[1]).toBe(r.westOpen);
+  // the year build: Nash's 33 are North 26 (his share 25.5, rounded up) + Western 7 (his share 7.5 by the maximum)
+  expect(r.text).toMatch(/Western \[Nash=(held to the Settings weekday maximum in Western \(\d+ of \d+|at weekday limit \(33 of 33 in 2027\))/);
   expect(r.westDaily).toBeGreaterThan(30);
   expect(r.uf).toContain(`Western: ${r.westDaily} of the weekday calls below fall on days it has less than 1.0 call FTE in all`);
+});
+
+// Every North member's call FTE split North 0.8 / Western 0.2 of their IR FTE: North 5.0 and Western 1.25 call FTE in
+// all — no pool under 1.0. The weekday limit is the SUM of the two own-pool shares rounded up once, so the reserve for
+// Western, kept back while North is built, is their Western share NOT rounded up on its own (rs-v148): rounded up it left
+// each of them ⌈a+b⌉ − ⌈b⌉ = ⌊a⌋ of North (32 < 32.64) and, with nobody in North to take the rest, North weekdays open.
+test('switch on: a physician in two pools of 1.0 call FTE or more keeps back only their unrounded share of the pool built later, so every North weekday is filled when all of North also has Western rows (builds and Rebalance)', async ({ page }) => {
+  test.setTimeout(240_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), rb = new Function('return ' + FN.rebal)();
+    const NORTH = [26386, 26388, 26389, 26391, 26392, 106061, 106062];
+    const setup = () => {
+      b({}); delete S.cfg.irDailyOwnPool;                                    // as live: the switch absent = on
+      NORTH.forEach(id => { const p = _physById(id);
+        p.irCallFte = [{ group: 'North', fte: Math.round(p.irFte * 0.8 * 1000) / 1000, from: '', to: '' }, { group: 'Western', fte: Math.round(p.irFte * 0.2 * 1000) / 1000, from: '', to: '' }]; });
+    };
+    setup();
+    const noThin = Object.values(_irOwnPoolShares(2027)).every(t => !Object.keys(t.short || {}).length);
+    const year = await pv('year', 'daily');
+    const cnt = id => year.pv.filter(a => a.callType === 'daily' && a.physId === id).length;
+    const under = NORTH.filter(id => cnt(id) < _irOwnPoolLimit(_physById(id), 2027));
+    const h1 = await pv('H1', 'daily');
+    setup();                                                                 // Rebalance → IR calls, January–June, nothing on the schedule yet
+    rb('H1', 'daily');
+    const rbNorthOpen = _irYearSlots('daily', 2027, 'North').filter(d => d < '2027-07-01' && !_irrPlan.daily.some(a => a.irGroup === 'North' && a.date === d)).length;
+    return { noThin, yearNorthOpen: year.openOf.North.daily, yearWestOpen: year.openOf.Western.daily, under, h1NorthOpen: h1.openOf.North.daily, rbNorthOpen };
+  }, FN);
+  expect(r.noThin).toBe(true);                                               // North 5.0, Western 1.25: no thin pool
+  expect(r.under.length).toBeGreaterThan(0);                                 // North members still under their yearly limit …
+  expect(r.yearWestOpen).toBe(0);
+  expect(r.yearNorthOpen).toBe(0);                                           // … and North is full (rs-v147 left 3 open; rs-v146: 0)
+  expect(r.h1NorthOpen).toBe(0);                                             // H1 build (rs-v147: 2 open)
+  expect(r.rbNorthOpen).toBe(0);                                             // Rebalance H1 (rs-v147: 2 open)
+});
+
+// Nash North 0.75 + Western 0.25 (Western thin), H1: he holds every Western call the rule allows him, so every open
+// Western weekday is open by the thin-pool rule — the preview says so for all of them, and his reason on each row is
+// that rule, not the back-to-back / vacation / call elsewhere that also stands in the way some days.
+test('switch on: the Auto-Assign preview counts every open weekday of a thin pool as held by the Settings weekday maximum, as Unfilled Slots does, and gives that reason for a holder at their share', async ({ page }) => {
+  test.setTimeout(180_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), pv = new Function('return ' + FN.preview)(), ap = new Function('return ' + FN.apply)();
+    window.confirm = () => true; window.alert = () => {}; window._rsConfirm = async () => true;
+    b({}); delete S.cfg.irDailyOwnPool;
+    _physById(26389).irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
+    const x = await pv('H1', 'daily');
+    const T = ((((previewIRAA._last.lim[26389] || {}).D || {}).byGroup || {}).Western || {}).thin || {};
+    const text = document.getElementById('ira-box').innerText;
+    const m = text.match(/(\d+) weekday slots? (?:is|are) open because Western has less than 1\.0 call FTE/);
+    const other = (x.text.match(/\d{4}-\d\d-\d\d Western \[Nash=(back-to-back|vacation|already on daily call)[^\]]*\]/g) || []).length;
+    await ap();
+    document.getElementById('uf-mo').value = '2027-01'; document.getElementById('uf-range').value = '6'; document.getElementById('uf-cat').value = 'all';
+    nav('unfilled', document.querySelector('.snav-item[data-pg="unfilled"]')); renderUnfilled();
+    const u = document.getElementById('uf-summary').innerText.match(/Western: (\d+) of the weekday calls below fall on days it has less than 1\.0 call FTE/);
+    return { n: T.n, pm: T.pm, westOpen: x.openOf.Western.daily, note: m ? +m[1] : null, other, uf: u ? +u[1] : null };
+  }, FN);
+  expect(r.n).toBe(r.pm);                                                    // Nash holds every Western call the rule allows him
+  expect(r.uf).toBe(r.westOpen);                                             // Unfilled: every open Western weekday is a held day
+  expect(r.note).toBe(r.uf);                                                 // preview = Unfilled Slots (rs-v147: 54 of 99)
+  expect(r.other).toBe(0);                                                   // Nash at his share: no row reads back-to-back / vacation / on call
+});
+
+// Rebalance with a thin pool: the Western weekdays it leaves open (nobody holds them) are said to be held by the
+// Settings weekday maximum, as the Auto-Assign preview and Unfilled Slots say it.
+test('switch on: Rebalance says a thin pool\'s open weekdays are held by the Settings weekday maximum', async ({ page }) => {
+  test.setTimeout(120_000);
+  const r = await page.evaluate(async FN => {
+    const b = new Function('return ' + FN.build)(), rb = new Function('return ' + FN.rebal)();
+    b({}); delete S.cfg.irDailyOwnPool;
+    _physById(26389).irCallFte = [{ group: 'North', fte: 0.75, from: '', to: '' }, { group: 'Western', fte: 0.25, from: '', to: '' }];
+    rb('H1', 'daily');
+    const westOpen = _irYearSlots('daily', 2027, 'Western').filter(d => d < '2027-07-01' && !_irrPlan.daily.some(a => a.irGroup === 'Western' && a.date === d)).length;
+    return { westOpen, text: document.getElementById('irr-preview').innerText };
+  }, FN);
+  expect(r.westOpen).toBeGreaterThan(80);
+  expect(r.text).toContain(`Western: ${r.westOpen} of these are weekdays nobody holds on days it has less than 1.0 call FTE in all — each holder's share of those days is held to the Settings weekday maximum (30 a year per 1.0 call FTE) × their call FTE there, and the rest stays open.`);
+  expect(r.text).toContain('date(s) left as they are (with whoever holds them now, or open)');
 });
 
 test('switch on: the thin-pool note says "held" only where the Settings weekday maximum is below the call FTE\'s own split', async ({ page }) => {
