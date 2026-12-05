@@ -92,14 +92,18 @@ function renderDRCal(){
   // their containers (month uses the existing cal-grid below; list
   // is built fresh into drc-list-section). Day + Week render into
   // their own sections.
+  // rs-v144: the three views also get the page's filters, so they show the DR weekend call and DR
+  // holiday call the Month view shows (_drCalCallOn) — they read S.drShifts only, and a holiday the
+  // Month view showed ten holders for said "0 DR assignments".
+  const _callF = { fpid, fsh, fsite, fsub };
   if(drcView === 'day'){
-    _renderDRCalDayView(drcFocus, _matchDRShift);
+    _renderDRCalDayView(drcFocus, _matchDRShift, _callF);
   } else if(drcView === 'week'){
-    _renderDRCalWeekView(drcFocus, _matchDRShift);
+    _renderDRCalWeekView(drcFocus, _matchDRShift, _callF);
   } else if(drcView === 'list'){
     // List is scoped to the focus week (Sun–Sat) so it's never a
     // 200+ row dump. Step by week (handled in drcStepFocus).
-    _renderDRCalListView(drcFocus, _matchDRShift);
+    _renderDRCalListView(drcFocus, _matchDRShift, _callF);
   }
   // Month view always populates so switching to it is instant — the
   // existing rendering below runs unconditionally.
@@ -237,7 +241,7 @@ function renderDRCal(){
 // renderDRCal so filters (physician / hospital / subspecialty /
 // shift) apply uniformly across views.
 
-function _renderDRCalDayView(focusISO, match){
+function _renderDRCalDayView(focusISO, match, callF){
   const el = document.getElementById('drc-day-section');
   if(!el) return;
   const d = parseDateLocal(focusISO);
@@ -245,6 +249,8 @@ function _renderDRCalDayView(focusISO, match){
   const dayLabel = d.toLocaleString('default', { weekday:'long', month:'long', day:'numeric', year:'numeric' });
   const isToday = focusISO === today;
   const shifts = (S.drShifts || []).filter(s => s.date === focusISO && match(s));
+  // rs-v144: DR weekend call and DR holiday call of the day, as the Month view draws them
+  const calls = (typeof _drCalCallOn === 'function') ? _drCalCallOn(focusISO, callF) : [];
   // Group rows by site → shift type for a readable single-day view.
   const groups = {};
   shifts.forEach(s => {
@@ -258,12 +264,13 @@ function _renderDRCalDayView(focusISO, match){
     <div class="card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span>${escHtml(dayLabel)}</span>
       ${isToday ? '<span class="tag tb" style="font-size:10px">TODAY</span>' : ''}
-      <span class="tag tg" style="font-size:10px">${shifts.length} DR assignment${shifts.length===1?'':'s'}</span>
+      <span class="tag tg" style="font-size:10px">${shifts.length+calls.length} DR assignment${(shifts.length+calls.length)===1?'':'s'}</span>
     </div>`;
-  if(!shifts.length){
+  if(!shifts.length && !calls.length){
     html += '<div class="note ni" style="font-size:12px">No DR assignments match the current filters for this day.</div>';
   } else {
     html += '<div style="display:flex;flex-direction:column;gap:14px">';
+    if(calls.length && typeof _drCalCallDayHtml === 'function') html += _drCalCallDayHtml(calls);
     siteKeys.forEach(site => {
       const g = groups[site];
       const total = ['1st','2nd','3rd','Home','_other'].reduce((n,k)=>n+(g[k]?.length||0),0);
@@ -289,7 +296,7 @@ function _renderDRCalDayView(focusISO, match){
   el.innerHTML = html;
 }
 
-function _renderDRCalWeekView(focusISO, match){
+function _renderDRCalWeekView(focusISO, match, callF){
   const el = document.getElementById('drc-week-section');
   if(!el) return;
   const d = parseDateLocal(focusISO);
@@ -306,19 +313,29 @@ function _renderDRCalWeekView(focusISO, match){
     const isToday = ds === today;
     const isWknd = i === 0 || i === 6;
     const shifts = (S.drShifts || []).filter(s => s.date === ds && match(s));
+    // rs-v144: DR holiday call and DR weekend call of the day, first (a holiday date has little else)
+    const calls = (typeof _drCalCallOn === 'function') ? _drCalCallOn(ds, callF) : [];
     // Compact item lines: up to 7 then "+N more".
-    const items = shifts.slice(0, 7).map(s => {
+    const items = calls.map(c => {
+      const p = _physById(c.physId);
+      const pn = p ? p.last : '?';
+      return c.kind === 'hol'
+        ? `<div class="ev ehol" style="font-size:9px;padding:2px 4px;font-weight:600" title="${escHtml('Holiday Call: '+c.name)}">🏖 Hol ${escHtml(pn)}</div>`
+        : `<div class="ev ewk" style="font-size:9px;padding:2px 4px;font-weight:600" title="Weekend Call">Wknd ${escHtml(pn)}</div>`;
+    }).concat(shifts.map(s => {
       const p = _physById(s.physId);
       const pn = p ? p.last : '?';
       const sh = s.shift === 'Home' ? '🏠' : s.shift;
       return `<div class="ev e${s.shift==='1st'?'1':s.shift==='2nd'?'2':s.shift==='3rd'?'3':'home'}" style="font-size:9px;padding:2px 4px;font-weight:600">${escHtml(sh)} ${escHtml(pn)}</div>`;
-    });
+    }));
+    const _nAll = items.length;
+    items.length = Math.min(items.length, 7);
     html += `<div class="cal-day${isToday?' today':''}${isWknd?' wknd':''}" style="min-height:96px;padding:6px;cursor:pointer" onclick="drcSetFocus('${ds}'); drcSetView('day')">
       <div style="font-size:10px;color:var(--rs-ink-3);text-transform:uppercase;letter-spacing:.04em">${dn}</div>
       <div style="font-size:18px;font-weight:700;line-height:1">${dd.getDate()}</div>
       <div style="margin-top:4px;display:flex;flex-direction:column;gap:2px">
         ${items.join('') || '<div style="font-size:9px;color:var(--rs-ink-3);font-style:italic;margin-top:6px">—</div>'}
-        ${shifts.length > 7 ? `<div style="font-size:9px;color:var(--rs-ink-3)">+${shifts.length-7} more</div>` : ''}
+        ${_nAll > 7 ? `<div style="font-size:9px;color:var(--rs-ink-3)">+${_nAll-7} more</div>` : ''}
       </div>
     </div>`;
   });
@@ -328,7 +345,7 @@ function _renderDRCalWeekView(focusISO, match){
   el.innerHTML = html;
 }
 
-function _renderDRCalListView(focusISO, match){
+function _renderDRCalListView(focusISO, match, callF){
   const el = document.getElementById('drc-list-section');
   if(!el) return;
   // Scope to focus week (Sun → Sat). Step by week using ‹ › so the
@@ -338,8 +355,18 @@ function _renderDRCalListView(focusISO, match){
   const sunISO = addDays(focusISO, -dow);
   const satISO = addDays(sunISO, 6);
   const wkLabel = `${parseDateLocal(sunISO).toLocaleString('default',{month:'short',day:'numeric'})} – ${parseDateLocal(satISO).toLocaleString('default',{month:'short',day:'numeric',year:'numeric'})}`;
+  // rs-v144: plus the week's DR weekend call and DR holiday call (one row per day), as the Month view shows
+  const _callRows = [];
+  if(typeof _drCalCallOn === 'function'){
+    for(let i = 0; i < 7; i++) _drCalCallOn(addDays(sunISO, i), callF).forEach(c => _callRows.push({
+      _call: c.kind, date: c.date, physId: c.physId, site: c.site || '', sub: c.sub || '', slotLabel: '',
+      shift: (c.kind === 'hol' ? 'Hol Call' : 'Wknd Call') + (c.wshift ? ` · ${c.wshift === 'swing' ? 'Swing' : 'Day'}` : ''),
+      notes: c.kind === 'hol' ? c.name : (c.notes || ''),
+    }));
+  }
   const rows = (S.drShifts || [])
     .filter(s => s.date && s.date >= sunISO && s.date <= satISO && match(s))
+    .concat(_callRows)
     .sort((a,b) => a.date.localeCompare(b.date) || (a.shift||'').localeCompare(b.shift||''));
   if(!rows.length){
     el.innerHTML = `<div class="card"><div class="card-title">DR Assignments — Week of ${escHtml(wkLabel)}</div><div class="note ni">No DR assignments match the current filters for this week. Step ‹ › to browse other weeks.</div></div>`;
@@ -350,7 +377,7 @@ function _renderDRCalListView(focusISO, match){
     const p = _physById(s.physId);
     const pn = p ? `${p.last}, ${p.first}` : `Phys#${s.physId}`;
     const dowName = parseDateLocal(s.date).toLocaleString('default', {weekday:'short'});
-    const cls = s.shift==='1st'?'tb':s.shift==='2nd'?'tg':s.shift==='3rd'?'ta':'tpk';
+    const cls = s._call==='hol'?'tp':s._call==='wknd'?'tt':s.shift==='1st'?'tb':s.shift==='2nd'?'tg':s.shift==='3rd'?'ta':'tpk';
     html += `<tr><td>${escHtml(s.date)}</td><td>${escHtml(dowName)}</td><td><span class="tag ${cls}">${escHtml(s.shift||'')}</span></td><td>${escHtml(pn)}</td><td>${escHtml(s.site||'')}</td><td>${escHtml(s.sub||'')}</td><td>${escHtml(s.slotLabel||'')}</td><td style="color:var(--txt2);font-size:11px">${escHtml(s.notes||'')}</td></tr>`;
   });
   html += '</tbody></table></div></div>';

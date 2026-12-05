@@ -41,7 +41,7 @@ cd radsched
 open index.html
 ```
 
-Edit `index.html`. The optional disk-watch autopush in `.git-autopush.sh` commits + pushes every change to GitHub on save (run via launchd; see [docs/DEPLOY.md](docs/DEPLOY.md#autopush)).
+Edit the matching file in `src/parts/` for a managed section, then run `bash tools/build-index.sh`. Other sections live in `index.html`. Run `bash tools/package-site.sh` to validate the public build. The optional disk watcher runs local checks when files change.
 
 ```bash
 # Validate the inline JS parses cleanly:

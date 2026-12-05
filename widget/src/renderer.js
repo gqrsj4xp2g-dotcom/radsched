@@ -241,7 +241,13 @@ async function fetchPACSStats(/* physId, dateISO */){
 }
 
 // ─── Day computation ─────────────────────────────────────────────
-function computeDayDigest(practice, physId, dateISO){
+function rosterDayOffset(day, offset){
+  const date = new Date(day + 'T12:00:00');
+  date.setDate(date.getDate() + offset);
+  return fmtDate(date);
+}
+
+function computeDayDigest(practice, physId, dateISO, now = new Date()){
   const out = {
     physName: '',
     shifts: [],
@@ -332,36 +338,48 @@ function computeDayDigest(practice, physId, dateISO){
   // Used downstream to compute time-of-day-proportional wRVU
   // expectations for the debulking check.
   const shiftTimes = (cfg && cfg.shiftTimes) || {};
-  function _winFor(shiftLabel){
-    const t = shiftTimes[shiftLabel];
-    if(!t || !t.dep || !t.ret) return null;
-    return { startHM: t.dep, endHM: t.ret };
+  function shiftWindow(day, code, fallback){
+    const t = practice.shiftTimes?.[code] || shiftTimes[code] || shiftTimes[fallback] || {};
+    const start = t.start || t.dep || (fallback === '3rd' ? '23:00' : '');
+    const end = t.end || t.ret || (fallback === '3rd' ? '07:00' : '');
+    const valid = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+    if(!valid(start) || !valid(end)) return null;
+    const endDay = end <= start ? rosterDayOffset(day, 1) : day;
+    return {start: new Date(day+'T'+start).getTime(), end: new Date(endDay+'T'+end).getTime()};
+  }
+
+  function coversDay(day, window){
+    if(day === dateISO) return true;
+    if(!window || day >= dateISO) return false;
+    const dayStart = new Date(dateISO + 'T00:00:00').getTime();
+    const reference = fmtDate(now) === dateISO ? now.getTime() : dayStart;
+    return window.start < dayStart && window.end > reference;
   }
 
   (practice.drShifts || []).forEach(s => {
-    if(s.physId === physId && s.date === dateISO){
+    if(s.physId !== physId) return;
+    const window = shiftWindow(s.date, s.shift, s.shift);
+    if(coversDay(s.date, window)){
       const goal = goalFor(s, 'dr');
       out.wRVUGoalTotal += goal;
       const dt = driveCredit(s.site, s.shift);  // 'DR' shifts: byShift['1st'/'2nd'/...]
       out.driveTimeCredit += dt;
-      out.shifts.push({ kind: 'DR', code: s.shift, label: `${s.shift} · ${s.site || '—'}${s.sub ? ' · ' + s.sub : ''}`, goal, site: s.site, window: _winFor(s.shift) });
+      out.shifts.push({ kind: 'DR', code: s.shift, label: `${s.shift} · ${s.site || '—'}${s.sub ? ' · ' + s.sub : ''}`, goal, site: s.site, window });
     }
   });
   (practice.irShifts || []).forEach(s => {
-    if(s.physId === physId && s.date === dateISO){
+    if(s.physId !== physId) return;
+    const window = shiftWindow(s.date, 'IR '+s.shift, s.shift);
+    if(coversDay(s.date, window)){
       const goal = goalFor(s, 'ir');
       out.wRVUGoalTotal += goal;
       const dt = driveCredit(s.site, 'IR ' + (s.shift || ''));  // IR: byShift['IR 1st'/...]
       out.driveTimeCredit += dt;
-      out.shifts.push({ kind: 'IR', code: 'IR ' + (s.shift || ''), label: `IR ${s.shift} · ${s.site || '—'}`, goal, site: s.site, window: _winFor(s.shift) });
+      out.shifts.push({ kind: 'IR', code: 'IR ' + (s.shift || ''), label: `IR ${s.shift} · ${s.site || '—'}`, goal, site: s.site, window });
     }
   });
   (practice.irCalls || []).forEach(c => {
-    const matchDate = c.date === dateISO || (c.callType === 'weekend' && [0,1,2,3].some(o => {
-      const d = new Date(c.date);
-      d.setDate(d.getDate() + o);
-      return fmtDate(d) === dateISO;
-    }));
+    const matchDate = c.date === dateISO || (c.callType === 'weekend' && c.date < dateISO && dateISO <= rosterDayOffset(c.date, 3));
     if(c.physId === physId && matchDate){
       out.onCall = true;
       const goal = goalFor(c, 'irc');
@@ -427,34 +445,13 @@ function _deliveredWRVUToday(){
   const pacsW = +(_lastDigest._pacs?.wRVUEarnedToday || 0);
   return pacsW + _creditWRVUToday();
 }
-// Convert 'HH:MM' to fractional hours-since-midnight. '06:30' → 6.5.
-function _hmToHours(hm){
-  if(!hm || typeof hm !== 'string') return null;
-  const m = /^(\d{1,2}):(\d{2})$/.exec(hm);
-  if(!m) return null;
-  return +m[1] + (+m[2]) / 60;
-}
-function _nowHours(){
-  const d = new Date();
-  return d.getHours() + d.getMinutes() / 60 + d.getSeconds() / 3600;
-}
-// What fraction of this shift's window has elapsed AS OF NOW?
-//   • Shift hasn't started yet → 0
-//   • Currently in shift       → (now - start) / (end - start)
-//   • Shift has ended          → 1
-//   • No window known          → 1 (treat as a "whole-day" shift)
-// Handles shifts that cross midnight (3rd shift) by adding 24 to the
-// end if it's earlier than the start.
-function _shiftElapsedFraction(shift){
-  if(!shift || !shift.window) return 1;
-  const s = _hmToHours(shift.window.startHM);
-  let   e = _hmToHours(shift.window.endHM);
-  if(s == null || e == null) return 1;
-  if(e <= s) e += 24;  // crosses midnight (e.g., 17:00 → 01:00)
-  const now = _nowHours();
-  if(now <= s) return 0;
-  if(now >= e) return 1;
-  return (now - s) / (e - s);
+// The stored window includes the roster date so overnight and DST shifts
+// use the actual elapsed duration on the physician's local clock.
+function _shiftElapsedFraction(shift, now = Date.now()){
+  if(!shift?.window) return 1;
+  const {start, end} = shift.window;
+  if(!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 1;
+  return Math.max(0, Math.min(1, (now - start) / (end - start)));
 }
 
 // Compute the "expected" wRVU by NOW, given shift time windows and
@@ -626,6 +623,11 @@ function ringSvg(pct){
 // assuming an 8a–6p workday. Returns 0 outside those hours.
 function expectedPaceFraction(){
   const now = new Date();
+  const shifts = (_lastDigest?.shifts || []).filter(s => s.goal > 0);
+  if(shifts.some(s => s.window)){
+    const goal = shifts.reduce((total, s) => total + s.goal, 0);
+    return shifts.reduce((total, s) => total + s.goal * _shiftElapsedFraction(s, now.getTime()), 0) / goal;
+  }
   const h = now.getHours() + now.getMinutes() / 60;
   if(h < 8) return 0;
   if(h > 18) return 1;
@@ -701,7 +703,7 @@ function _myCredits(){
 }
 function _creditsToday(){
   const today = fmtDate(new Date());
-  return _myCredits().filter(c => (c.ts || '').slice(0, 10) === today);
+  return _myCredits().filter(c => c.ts && fmtDate(new Date(c.ts)) === today);
 }
 function _hoursSum(arr){
   return arr.reduce((s, c) => s + (+c.hours || 0), 0);

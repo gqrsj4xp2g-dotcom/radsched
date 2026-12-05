@@ -11,6 +11,10 @@ function renderMySched(){
   const shifts=S.drShifts.filter(s=>s.physId===p.id&&s.date.startsWith(ym)&&!s.autoHome);
   const wk=S.weekendCalls.filter(s=>s.physId===p.id&&(s.satDate||s.date||'').startsWith(ym));
   const ir=S.irCalls.filter(s=>s.physId===p.id&&s.date.startsWith(ym)&&!_isHolidaySyncedCall(s));
+  // rs-v144: the holder's holiday IR call — drawn on the grid and the list as holiday call (it was filtered
+  // out: the gap Friday and the Monday of a Fri→Mon holiday call looked free). The tiles above count
+  // regular call only, as before.
+  const irHol=S.irCalls.filter(s=>s.physId===p.id&&_isHolidaySyncedCall(s)&&(s.date.startsWith(ym)||(s.callType==='weekend'&&addDays(s.date,3).startsWith(ym))));
   const irSh=(S.irShifts||[]).filter(s=>s.physId===p.id&&s.date.startsWith(ym));
   const hols=S.holidays.filter(h=>h.physId===p.id&&h.date.startsWith(ym));
   const vacs=S.vacations.filter(v=>v.physId===p.id&&v.start.slice(0,7)<=ym&&v.end.slice(0,7)>=ym);
@@ -20,7 +24,7 @@ function renderMySched(){
   let html=`<div class="g4 mb12" >
     <div class="met"><div class="met-lbl">DR Shifts</div><div class="met-val">${shifts.filter(s=>s.shift!=='Home').length}/${maxDR(p,'wd')}</div><div class="met-sub">this month</div></div>
     <div class="met"><div class="met-lbl">Weekend Calls</div><div class="met-val">${_wkndYearCount(p.id,String(y),null)}${_wkndYearCap(p,String(y))!=null?'/'+_wkndYearCap(p,String(y)):''}</div><div class="met-sub">${y} · ${wk.length} this month</div></div>
-    ${p.irFte>0?`<div class="met"><div class="met-lbl">IR Calls</div><div class="met-val">${_irCallYearCount(p.id,'daily',y)+_irCallYearCount(p.id,'weekend',y)}${isFinite(_irCallMaxYear(p,'daily',y)+_irCallMaxYear(p,'weekend',y))?'/'+(_irCallMaxYear(p,'daily',y)+_irCallMaxYear(p,'weekend',y)):''}</div><div class="met-sub">${y} · ${ir.length} this month</div></div>
+    ${_irCallPhys(p)?`<div class="met"><div class="met-lbl">IR Calls</div><div class="met-val">${_irCallYearCount(p.id,'daily',y)+_irCallYearCount(p.id,'weekend',y)}${isFinite(_irCallMaxYear(p,'daily',y)+_irCallMaxYear(p,'weekend',y))?'/'+(_irCallMaxYear(p,'daily',y)+_irCallMaxYear(p,'weekend',y)):''}</div><div class="met-sub">${y} · ${ir.length} this month</div></div>
     <div class="met"><div class="met-lbl">IR Shifts</div><div class="met-val">${irSh.length}</div><div class="met-sub">this month</div></div>`:''}
     ${c&&!c.noData?`<div class="met"><div class="met-lbl">⚓ Anchor</div><div class="met-val" style="color:${c.ok?'var(--green)':'var(--red)'}">${c.pct}%</div><div class="met-sub">≥${S.cfg.anchorPct}% target</div></div>`:''}
   </div>`;
@@ -71,7 +75,7 @@ function renderMySched(){
           const items = [];
           d.dShifts.forEach(s => items.push(`${escHtml(s.shift)} · ${escHtml(s.site||'—')}${s.sub?' · '+escHtml(s.sub):''}`));
           d.dIRSh.forEach(s => items.push(`IR ${escHtml(s.shift)} · ${escHtml(s.site||'—')}`));
-          d.dIRC.forEach(c => items.push(`IR ${c.callType==='weekend'?'Weekend':'Daily'} call`));
+          d.dIRC.forEach(c => items.push(`IR ${c.callType==='weekend'?'Weekend':'Daily'} call${_isHolidaySyncedCall(c)?` — holiday call (${escHtml(_holCallHolidayName(c))})`:''}`));
           d.dWk.forEach(_ => items.push('DR Weekend call'));
           d.dHol.forEach(h => items.push(`Holiday: ${escHtml(h.name||'')}`));
           if(d.dVac) items.push('Vacation / Time off');
@@ -220,6 +224,19 @@ function renderMySched(){
         </div>`;
       }
     });
+    // rs-v144: holiday IR call — every day the record covers (a weekend record: Fri→Mon)
+    let _holCallDrawn=false;
+    irHol.forEach(ic=>{
+      const _wkH=ic.callType==='weekend';
+      if(_wkH ? !(c.date>=ic.date&&c.date<=addDays(ic.date,3)) : ic.date!==c.date) return;
+      _holCallDrawn=true;
+      const _hn=escHtml(_holCallHolidayName(ic));
+      evs+=`<div class="ev ehol ms-holcall" title="Holiday call — ${_hn} (IR ${escHtml(ic.irGroup||'')})${_wkH?`, ${escHtml(_holFmtDates([ic.date]))} → ${escHtml(_holFmtDates([addDays(ic.date,3)]))}`:''}">
+        <div style="font-weight:700;font-size:11px">🏖 ${_wkH&&ic.date===c.date?'▶ ':''}Holiday Call</div>
+        <div style="font-size:9px;opacity:.85">${_hn}</div>
+        <div style="font-size:9px;opacity:.7">IR ${escHtml(ic.irGroup||'')}${_wkH?' · Fri→Mon':''}</div>
+      </div>`;
+    });
     irSh.filter(s=>s.date===c.date).forEach(s=>{
       const shCls=s.shift==='Home'?'ehome':s.shift==='1st'?'eir':s.shift==='2nd'?'e2':'e3';
       const siteSh=escHtml((s.site||'').split(' ')[0]);
@@ -245,7 +262,8 @@ function renderMySched(){
         </div>`;
       }
     });
-    hols.filter(h=>h.date===c.date).forEach(h=>evs+=`<div class="ev ehol" title="${escHtml(h.name||'')}">🏖</div>`);
+    // (an IR assignment whose holiday call chip is on this day already is not marked a second time)
+    hols.filter(h=>h.date===c.date&&!(_holCallDrawn&&_holIsIRPool(h.group))).forEach(h=>evs+=`<div class="ev ehol" title="${escHtml(h.name||'')}">🏖</div>`);
     if(vacSet.has(c.date)) evs+=`<div class="ev evac" title="Off">Off</div>`;
     const isSB=_sbSet.has(c.date);
     html+=`<div class="cal-day${c.date===today?' today':''}${c.isWknd?' wknd':''}${isSB?' sold-back':''}" style="min-height:58px"><div class="cal-num">${c.day}</div>${evs}</div>`;
@@ -265,6 +283,8 @@ function renderMySched(){
     ...(S.drShifts||[]).filter(s => s.physId===p.id && _wkRange(s.date) && s.shift!=='Home' && !s.autoHome).map(s=>({date:s.date,type:s.shift+' Shift',site:s.site,detail:[s.sub||'—',s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '),col:'tb'})),
     ...(S.weekendCalls||[]).filter(w => w.physId===p.id && (_wkRange(w.satDate||'') || _wkRange(w.sunDate||''))).map(w=>({date:w.satDate||w.date,type:'Weekend Call',site:w.site,detail:w.sub||'—',col:'tg'})),
     ...(S.irCalls||[]).filter(i => i.physId===p.id && _wkRange(i.date) && !_isHolidaySyncedCall(i)).map(i=>({date:i.date,type:'IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:i.irGroup||'—',col:'tt'})),
+    // rs-v144: holiday IR call, labelled as such (a Fri→Mon record whose Friday or Monday falls in this week)
+    ...(S.irCalls||[]).filter(i => i.physId===p.id && _isHolidaySyncedCall(i) && (_wkRange(i.date) || (i.callType==='weekend' && _wkRange(addDays(i.date,3))))).map(i=>({date:i.date,type:'Holiday call: IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:_holCallHolidayName(i)+' · '+(i.irGroup||'—'),col:'tp'})),
     ...(S.irShifts||[]).filter(s => s.physId===p.id && _wkRange(s.date)).map(s=>({date:s.date,type:'IR '+(s.shift==='1st'?'Day':s.shift)+' Shift',site:s.site,detail:[s.sub||s.irGroup||'—',s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '),col:'tt'})),
     ...(S.holidays||[]).filter(h => h.physId===p.id && _wkRange(h.date)).map(h=>({date:h.date,type:'Holiday: '+h.name,site:'—',detail:h.group,col:'tp'})),
   ].sort((a,b)=>a.date>b.date?1:-1);
@@ -340,7 +360,7 @@ function _renderMySchedDayView(focusISO, phys, visible){
     const t = timeLabelFor('IR ' + (s.shift||''));
     rows.push({icon: s.shift==='Home'?'🏠':'🩺', kind:'IR ' + (s.shift||''), site: s.site||'—', detail: [s.sub||'', s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '), color:'tt', time: t});
   });
-  e.irCalls.forEach(c => rows.push({icon:'📟', kind:`IR ${c.callType||'daily'} call`, site: c.site||'—', detail: c.irGroup||'—', color:'tt'}));
+  e.irCalls.forEach(c => rows.push({icon:'📟', kind:`IR ${c.callType||'daily'} call`, site: c.site||'—', detail: (c.irGroup||'—')+(_isHolidaySyncedCall(c)?` · holiday call (${_holCallHolidayName(c)})`:''), color:'tt'}));
   e.weekendCalls.forEach(_ => rows.push({icon:'📟', kind:'DR Weekend call', site:'—', detail:'—', color:'tg'}));
   e.holidays.forEach(h => rows.push({icon:'🎉', kind:'Holiday', site:'—', detail: h.name||'—', color:'tp'}));
   if(e.vacation) rows.push({icon:'🏖', kind:'Vacation / Off', site:'—', detail:'—', color:'tr'});

@@ -53,7 +53,7 @@ function renderFTE(){
   }
 
   // ── IR physicians ──
-  const irPs=S.physicians.filter(p=>p.irFte>0);
+  const irPs=S.physicians.filter(_irCallPhys);
   if(irPs.length){
     html+=`<div class="card"><div class="card-title">Interventional Radiology — FTE Utilization
       <span style="font-size:11px;font-weight:400;color:var(--txt3);margin-left:8px">Targets = finite slots in month ÷ group FTE × physician FTE</span>
@@ -66,8 +66,9 @@ function renderFTE(){
         <th>Status</th>
       </tr></thead><tbody>`;
     irPs.forEach(p=>{
-      const dailyCalls=irDailyCnt(p.id,ym);
-      const wkndCalls=irWkndCnt(p.id,ym);
+      const xD=_irCoverCallCnt(p,[ym],'daily'), xW=_irCoverCallCnt(p,[ym],'weekend');   // call pools (rs-v136): cover for other pools
+      const dailyCalls=irDailyCnt(p.id,ym)-xD;
+      const wkndCalls=irWkndCnt(p.id,ym)-xW;
       const procShifts=irProcShiftCnt(p.id,ym);
       const dailyTgt=irDailyTargetMonth(p,ym);
       const wkndTgt=irWkndTargetMonth(p,ym);
@@ -83,12 +84,12 @@ function renderFTE(){
       const statusCls=over?'color:var(--red-t)':(dailyPct>=80&&wkndPct>=80&&(shiftTgt===0||shiftPct>=80))?'color:var(--green-t)':'color:var(--amber,#d97706)';
       html+=`<tr>
         <td class="fw6">${pnameHtml(p.id)}</td>
-        <td class="tac">${p.irFte}</td>
-        <td><span class="tag ${irGroupColorClass(p.irGroup)}">${p.irGroup||'—'}</span></td>
-        <td class="tac fw7">${dailyCalls}</td>
+        <td class="tac">${_cfteFteCell(p,y)}</td>
+        <td><span class="tag ${irGroupColorClass(p.irGroup)}">${escHtml(p.irGroup||'—')}</span></td>
+        <td class="tac fw7">${dailyCalls}${xD?` <span class="txt3" style="font-weight:400" title="Weekday calls covering other pools (not part of the fair share)">+${xD} other</span>`:''}</td>
         <td class="tac txt3">${dailyTgt.toFixed(1)}</td>
         <td class="tac"><span style="${dCls};font-weight:700">${dailyPct}%</span></td>
-        <td class="tac fw7">${wkndCalls}</td>
+        <td class="tac fw7">${wkndCalls}${xW?` <span class="txt3" style="font-weight:400" title="Weekend calls covering other pools (not part of the fair share)">+${xW} other</span>`:''}</td>
         <td class="tac txt3">${wkndTgt.toFixed(1)}</td>
         <td class="tac"><span style="${wCls};font-weight:700">${wkndPct}%</span></td>
         <td class="tac fw7">${procShifts}</td>

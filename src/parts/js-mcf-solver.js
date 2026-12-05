@@ -134,6 +134,10 @@ function _mcfSolveAsync(numNodes, edges, source, sink, maxFlow){
 }
 
 function _mcfSolve(numNodes, edges, source, sink, maxFlow){
+  // rs-v136: the same algorithm on flat arrays, without the work that never relaxed anything — same
+  // paths, ties, flows and cost (_mcfSolveFast, outside this managed block). It declines inputs it does
+  // not cover (null), and those run the loop below.
+  if(typeof _mcfSolveFast === 'function'){ const viaFast = _mcfSolveFast(numNodes, edges, source, sink, maxFlow); if(viaFast) return viaFast; }
   const adj = Array.from({length: numNodes}, () => []);
   // Each forward edge stores its index in the input array so the caller
   // can decode flow assignments. Reverse edges store -1.
@@ -461,11 +465,14 @@ function _renderUnfilledDiagnostic(unfilledSlots, opts){
       .map(([r, n]) => `<span class="tag" style="font-size:9.5px;margin-right:4px;background:var(--bg3);color:var(--txt2)">${escHtml(r)} × ${n}</span>`)
       .join('');
     const slotLabel = slot.slotLabel ? ' · ' + escHtml(slot.slotLabel) : '';
-    // Universal-holiday badge — if this date is a US federal holiday
-    // that the auto-assigner SHOULD have skipped, surface it so the
-    // admin knows this isn't a true "unfillable" gap, just a date
-    // that needs Holiday Call coverage instead.
-    const _uh = (typeof _universalHolidayFor === 'function') ? _universalHolidayFor(slot.date) : null;
+    // Call-holiday badge — if this date is one of the six call holidays' own
+    // days and the practice has NOT defined it, surface it so the admin knows
+    // this isn't a true "unfillable" gap, just a date that needs Holiday Call
+    // coverage instead. rs-v144: only then (_holUndefinedCallHoliday) — a
+    // defined holiday is not a slot here at all, and MLK Jr. Day, Presidents'
+    // Day and Veterans Day are regular days.
+    const _uhInfo = (typeof _holUndefinedCallHoliday === 'function') ? _holUndefinedCallHoliday(slot.date) : null;
+    const _uh = _uhInfo ? _uhInfo.name : null;
     const uhBadge = _uh ? `<span class="tag" style="font-size:9.5px;margin-left:6px;background:var(--red-bg,#fee2e2);color:var(--red-t)">🎉 ${escHtml(_uh)}</span>` : '';
     // Cross-group pool: ALL phys in a different IR group, categorized by
     // whether they have any blocking reason BESIDES the group mismatch.
@@ -545,7 +552,7 @@ function _renderUnfilledDiagnostic(unfilledSlots, opts){
       <summary style="cursor:pointer;font-size:12px;font-weight:600">
         <span style="color:var(--red-t)">${escHtml(slot.date)}</span>
         <span style="color:var(--txt2);margin-left:6px">${escHtml(slot.site)}${slotLabel}</span>
-        <span style="margin-left:8px;font-weight:400;color:var(--txt3)">${slot._group || ''}</span>
+        <span style="margin-left:8px;font-weight:400;color:var(--txt3)">${escHtml(slot._group || '')}</span>
         ${uhBadge}${placedNote}${availNote}${coverNote}${overQNote}
       </summary>
       <div style="margin-top:6px;font-size:11px">
@@ -568,8 +575,10 @@ function _renderUnfilledDiagnostic(unfilledSlots, opts){
     //      relax a rule or expand the eligible roster.
     if(_uh){
       html += `<div style="margin-bottom:8px;padding:8px 10px;background:var(--bg3);border-left:3px solid var(--red,#dc2626);border-radius:4px;font-size:11px">
-        <div style="font-weight:700;color:var(--red-t);margin-bottom:2px">🎉 Universal holiday — ${escHtml(_uh)}</div>
-        <div class="txt2">Auto-assign correctly skipped this date. Use the Holiday Call tab to assign coverage if the practice operates on this holiday. Set <code>S.cfg.skipUniversalHolidays = false</code> to disable the universal-holiday block entirely.</div>
+        <div style="font-weight:700;color:var(--red-t);margin-bottom:2px">🎉 ${escHtml(_uh)} — a call holiday this practice has not defined</div>
+        <div class="txt2">${_uhInfo.skipped
+          ? 'Auto-assign keeps regular shifts off this date. Define the holiday on Holiday Call → Define Holidays (Import official holidays adds it) and assign its call there.'
+          : 'This practice counts only the holidays it defines, so this is a regular working day here. If it is a holiday for the practice, define it on Holiday Call → Define Holidays and assign its call there.'}</div>
       </div>`;
     } else {
       const inGroupTotal = diag.filter(d => d.group === slot._group).length;
@@ -797,6 +806,8 @@ function _irsaMcfGroupModel(grp, cells, months, inPeriod, allP, allS){
   const callDays = {}, existing = {}, existingAnc = {}, quota = {};
   phys.forEach(p => { callDays[p.id] = 0; existing[p.id] = 0; existingAnc[p.id] = 0; });
   Object.keys(callMap).forEach(d => { if(callDays.hasOwnProperty(callMap[d])) callDays[callMap[d]]++; });
+  const xOn = (typeof _irsaXPoolOnCall === 'function') ? _irsaXPoolOnCall(grp, months, S.irCalls || []) : {};
+  Object.keys(xOn).forEach(d => xOn[d].forEach(id => { if(id !== callMap[d] && callDays.hasOwnProperty(id)) callDays[id]++; }));
   (S.irShifts || []).forEach(es => {
     if(!es || es.shift !== '1st' || !es.date || !inPeriod[es.date]) return;
     if(existing[es.physId] == null) return;                       // only physicians of this group
@@ -811,7 +822,7 @@ function _irsaMcfGroupModel(grp, cells, months, inPeriod, allP, allS){
     if(pp && pp.anchorSite === es.site) existingAnc[es.physId]++;
   });
   phys.forEach(p => { quota[p.id] = _irsaEffQ(p, rawQ, callDays, months); });
-  return { grp, phys, slots, callMap, callDays, existing, existingAnc, quota };
+  return { grp, phys, slots, callMap, xOn, callDays, existing, existingAnc, quota };
 }
 
 // Can physician p ever be routed to this slot, and at which rule tier?
@@ -901,7 +912,7 @@ function _irsaMcfSpreadOffAnchor(asg, allSlots, cands, info, dayCost, rulesHold)
   return swaps;
 }
 
-function _irsaSolveMCF(opts){
+function _irsaSolveMCF(opts){ return _rsSolveScope(() => {
   opts = opts || {};
   const C = _IRSA_MCF_COST;
   const _now = () => (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
@@ -955,7 +966,7 @@ function _irsaSolveMCF(opts){
   // site / sequence rule is priced, not hidden). Outside the slot's group
   // ONLY a physician registered in the site's irFillins, and only with every
   // rule intact.
-  const blockedDay = {}, dayCost = {}, monthCost = {};
+  const blockedDay = {}, dayCost = {}, monthCost = {}, awayOf = [];
   const cands = allSlots.map(() => []);
   let considered = 0, eligible = 0;
   allSlots.forEach((s, j) => {
@@ -967,7 +978,7 @@ function _irsaSolveMCF(opts){
       considered++;
       const dk = pi + '|' + s.date;
       // Day-level block is slot-independent → evaluate once per physician-day.
-      if(blockedDay[dk] === undefined) blockedDay[dk] = !!_irsaBlocked(p, s.date, []);
+      if(blockedDay[dk] === undefined) blockedDay[dk] = !!_irsaBlocked(p, s.date, [], awayOf[pi] || (awayOf[pi] = _awayDays(p.id)));
       const t = _irsaMcfEdgeTier(p, s, blockedDay[dk]);
       if(!t) return;
       if(cross && !(t.siteOk && t.seqOk)) return;
@@ -1007,7 +1018,7 @@ function _irsaSolveMCF(opts){
         if(fillsUnmet) cost -= 300;
       }
       // On-call bonus sits on the physician→day edge (same for every slot that day).
-      if(dayCost[dk] === undefined) dayCost[dk] = (pin.gm && pin.gm.callMap[s.date] === p.id) ? C.ONCALL : 0;
+      if(dayCost[dk] === undefined) dayCost[dk] = (pin.gm && (pin.gm.callMap[s.date] === p.id || ((pin.gm.xOn || {})[s.date] || []).indexOf(p.id) >= 0)) ? C.ONCALL : 0;
       cands[j].push({ pi: pi, cost: cost, counts: counts, cross: cross, siteOk: t.siteOk, seqOk: t.seqOk });
       eligible++;
     });
@@ -1302,7 +1313,7 @@ function _irsaSolveMCF(opts){
     unfilledSlots,   // slot objects (with _group) the network could not fill
     perPhys,         // physId → {group, quota, existing, counting, fillin, over, atAnchor}
   };
-}
+}); }
 
 /* ═══════════════════════════════════════════════════════════════════════
    ALTERNATIVE IR SHIFT SOLVER + SIDE-BY-SIDE COMPARISON HARNESS

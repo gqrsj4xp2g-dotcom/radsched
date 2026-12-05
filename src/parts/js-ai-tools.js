@@ -154,7 +154,10 @@ Respects vacations, existing shifts, blackouts, site rules, sequence rules, and 
         physId:        { type: 'number' },
         drFte:         { type: 'number', description: 'DR FTE (0.0-1.0)' },
         irFte:         { type: 'number', description: 'IR FTE (0.0-1.0)' },
-        irGroup:       { type: 'string', enum: ['North','South','none'] },
+        irGroup:       { type: 'string', description: "Primary IR group (call pool): one of the practice's IR groups, or 'none'" },
+        irCallPools:   { type: 'array', items: {type:'string'}, description: 'Other IR groups this physician also takes IR call in once their own group is covered, most preferred first (never their own group); [] = own group only' },
+        irCallFte:     { type: 'array', items: { type: 'object', properties: { group: {type:'string'}, fte: {type:'number'}, from: {type:'string'}, to: {type:'string'} }, required: ['group','fte'] },
+                         description: "Call FTE by IR group and dates — replaces all rows: [{group, fte (more than 0, at most 1), from 'YYYY-MM-DD' or '' (open), to 'YYYY-MM-DD' or '' (open)}], inclusive dates; two rows of one group may not overlap. Once set, the rows are the physician's whole IR call FTE (no row = no call in that group then). [] = call at irFte in the primary irGroup. irFte stays the daily-work (procedure shift) FTE." },
         anchorSite:    { type: 'string', description: 'DR anchor site name' },
         irSitePrim:    { type: 'string', description: 'IR primary site name' },
         allowedSites:  { type: 'array', items: {type:'string'}, description: 'All sites this physician can be assigned to' },
@@ -570,7 +573,7 @@ function _aiExecuteTool(name, input) {
     if(!p) return { ok:false, error:`Physician ID ${physId} not found.` };
     if(typeof _physStartedBy === 'function' && !_physStartedBy(p, date)) return { ok:false, error:`${p.last} does not start until ${_physStartDate(p)}.` };
     if((shift||'1st') !== 'Home' && typeof isHolidayBlackout === 'function' && isHolidayBlackout(date)){
-      return { ok:false, error:`${date} is a defined holiday blackout — regular IR shifts are not allowed. Use holiday-call assignment instead.` };
+      return { ok:false, error:`${date} is ${(typeof _holBlackoutWhy === 'function' && _holBlackoutWhy(date)) || 'a holiday'} — regular IR shifts are not allowed. Use holiday-call assignment instead.` };
     }
     if((S.irShifts||[]).find(s=>s.physId===physId&&s.date===date))
       return { ok:false, error:`${p.last} already has an IR shift on ${date}.` };
@@ -696,13 +699,30 @@ function _aiExecuteTool(name, input) {
   // ── PHYSICIAN MANAGEMENT ──────────────────────────────────────────────────
   if(name === 'update_physician'){
     if(!adminOk) return { ok:false, error:'Admin access required.' };
-    const {physId, drFte, irFte, irGroup, anchorSite, irSitePrim, allowedSites, drSubs, irSubs, shiftElig} = input;
+    const {physId, drFte, irFte, irGroup, irCallPools, irCallFte, anchorSite, irSitePrim, allowedSites, drSubs, irSubs, shiftElig} = input;
     const p = S.physicians.find(x=>x.id===physId);
     if(!p) return { ok:false, error:`Physician ID ${physId} not found.` };
+    if(irGroup!==undefined && irGroup!=='none' && !getIRGroups().includes(irGroup)) return { ok:false, error:`"${irGroup}" is not an IR group (${getIRGroups().join(', ')||'none defined'}).` };
+    // Call FTE by group (p.irCallFte): checked before anything changes.
+    const _cfV = Array.isArray(irCallFte) ? _callFteValidate(irCallFte) : null;
+    if(_cfV && _cfV.errors.length) return { ok:false, error:`Call FTE rows not saved: ${_cfV.errors.join(' ')}` };
     const changes = [];
     if(drFte!==undefined){ p.drFte=Math.max(0,Math.min(1,+drFte)); changes.push(`drFte=${p.drFte}`); }
     if(irFte!==undefined){ p.irFte=Math.max(0,Math.min(1,+irFte)); changes.push(`irFte=${p.irFte}`); }
     if(irGroup!==undefined){ p.irGroup = irGroup==='none'?null:irGroup; changes.push(`irGroup=${p.irGroup||'(none)'}`); }
+    // Call pools (rs-v136): ranked list of the OTHER IR groups; re-normalized when the primary group changes.
+    if(Array.isArray(irCallPools) || (irGroup!==undefined && Array.isArray(p.irCallPools))){
+      const _cpl = _normCallPools(Array.isArray(irCallPools) ? irCallPools : p.irCallPools, p.irGroup || null);
+      if(_cpl.length) p.irCallPools = _cpl; else delete p.irCallPools;
+      if(Array.isArray(irCallPools)) changes.push(`irCallPools=${_cpl.join(' > ')||'(own group only)'}`);
+    }
+    if(_cfV){
+      const _before = Array.isArray(p.irCallFte) ? p.irCallFte : [];
+      if(_cfV.rows.length) p.irCallFte = _cfV.rows; else delete p.irCallFte;
+      _callFteAudit(p.id, _before, _cfV.rows);
+      changes.push(`irCallFte=${_callFteText(_cfV.rows)||'(IR FTE in the primary group)'}`);
+      if(_cfV.warnings.length) changes.push(`note: ${_cfV.warnings.join(' ')}`);
+    }
     if(anchorSite!==undefined){ p.anchorSite=anchorSite||null; changes.push(`anchorSite=${p.anchorSite||'(none)'}`); }
     if(irSitePrim!==undefined){ p.irSitePrim=irSitePrim||null; changes.push(`irSitePrim=${p.irSitePrim||'(none)'}`); }
     if(Array.isArray(allowedSites)){ p.allowedSites=allowedSites.slice(); changes.push(`allowedSites=${p.allowedSites.length}`); }
@@ -894,6 +914,8 @@ function _aiExecuteTool(name, input) {
       name: `${p.last}, ${p.first}`,
       role: p.role,
       irGroup: p.irGroup || null,
+      irCallPools: _physCallPools(p),
+      irCallFte: Array.isArray(p.irCallFte) ? p.irCallFte : [],
       siteRules:    (p.siteRules    || []).map((r,i)=>({idx:i, ...r})),
       dayConditions:(p.dayConditions|| []).map((r,i)=>({idx:i, ...r})),
       seqRules:      p.seqRules     || null,

@@ -9,7 +9,7 @@ function renderIRCal(){
   // Populate physician filter on first call
   const physSel=document.getElementById('irc-phys');
   if(physSel&&physSel.options.length<2){
-    S.physicians.filter(p=>p.irFte>0).forEach(p=>{
+    S.physicians.filter(p=>_irCallPhys(p)).forEach(p=>{
       const o=document.createElement('option');
       o.value=p.id;o.text=p.last+', '+p.first+' ['+p.irGroup+']';
       physSel.appendChild(o);
@@ -144,6 +144,9 @@ function renderIRCal(){
     if(typeof _logError === 'function') _logError('irc-filter-banner', e?.message||String(e), e);
   }
 
+  // rs-v144: two holders of one pool's holiday call on one slot — the call chip of that slot and the
+  // holders' "Hol Call" chips carry a warning mark, and the tooltip names both (_holIRConflictIndex).
+  const _holConf=(typeof _holIRConflictIndex==='function')?_holIRConflictIndex():{bySlot:new Map(),byRow:new Map()};
   document.getElementById('irc-head').innerHTML=DAYS.map(d=>`<div class="cal-hd">${d}</div>`).join('');
   document.getElementById('irc-body').innerHTML=cells.map(c=>{
     if(!c.day) return '<div class="cal-day other"></div>';
@@ -178,11 +181,13 @@ function renderIRCal(){
           grpColor = _irCalCustomPalette[Math.abs(_h) % _irCalCustomPalette.length];
         }
         const holNote=ic.notes?.includes('Holiday')?'🏖 ':'';
+        const _cf=holNote?_holConf.bySlot.get((ic.irGroup||'')+'|'+ic.callType+'|'+ic.date):'';
+        const _cfTip=_cf?' · '+escHtml(_cf):'', _cfMark=_cf?'<span class="irc-hol-conflict" style="color:var(--red-t,#b91c1c)">&#9888;</span> ':'';
         if(ic.callType==='weekend'){
           const isStart=ic.date===c.date;
           const siteSh=(ic.site||'').split(' ')[0];
-          ev=`<div class="ev" style="${grpColor}" title="${pnameHtml(ic.physId)} — Weekend Call (${escHtml(ic.irGroup||'')}) @ ${escHtml(ic.site||'')}${ic.notes?' · '+escHtml(ic.notes):''}">
-            <div style="font-weight:700;font-size:11px">${holNote}${pshort(ic.physId)}</div>
+          ev=`<div class="ev" style="${grpColor}" title="${pnameHtml(ic.physId)} — Weekend Call (${escHtml(ic.irGroup||'')}) @ ${escHtml(ic.site||'')}${ic.notes?' · '+escHtml(ic.notes):''}${_cfTip}">
+            <div style="font-weight:700;font-size:11px">${_cfMark}${holNote}${pshort(ic.physId)}</div>
             <div style="font-size:9px;opacity:.85">${isStart?'▶ ':''}Wknd Call · ${escHtml(ic.irGroup||'')}</div>
             ${siteSh?`<div style="font-size:9px;opacity:.7">${escHtml(siteSh)}</div>`:''}
           </div>`;
@@ -194,8 +199,8 @@ function renderIRCal(){
           // record (it shouldn't be for daily, but defensively handle it),
           // that info stays on the physician's IR shift chip alongside
           // where it naturally belongs.
-          ev=`<div class="ev" style="${grpColor}" title="${pnameHtml(ic.physId)} — Daily Call (${escHtml(ic.irGroup||'')})${ic.notes?' · '+escHtml(ic.notes):''}">
-            <div style="font-weight:700;font-size:11px">${holNote}${pshort(ic.physId)}</div>
+          ev=`<div class="ev" style="${grpColor}" title="${pnameHtml(ic.physId)} — Daily Call (${escHtml(ic.irGroup||'')})${ic.notes?' · '+escHtml(ic.notes):''}${_cfTip}">
+            <div style="font-weight:700;font-size:11px">${_cfMark}${holNote}${pshort(ic.physId)}</div>
             <div style="font-size:9px;opacity:.85">Daily Call · ${escHtml(ic.irGroup||'')}</div>
           </div>`;
         }
@@ -343,8 +348,9 @@ function renderIRCal(){
       }
       return true;
     }).forEach(h=>{
-      metaEvs+=`<div class="ev ehol" title="${pnameHtml(h.physId)} — Holiday Call: ${escHtml(h.name||'')}">
-        <div style="font-weight:700;font-size:11px">🏖 ${pshort(h.physId)}</div>
+      const _rcf=_holConf.byRow.get(h.id)||'';
+      metaEvs+=`<div class="ev ehol" title="${pnameHtml(h.physId)} — Holiday Call: ${escHtml(h.name||'')}${_rcf?' · '+escHtml(_rcf):''}">
+        <div style="font-weight:700;font-size:11px">${_rcf?'<span class="irc-hol-conflict">&#9888;</span> ':''}🏖 ${pshort(h.physId)}</div>
         <div style="font-size:9px;opacity:.85">Hol Call</div>
         <div style="font-size:9px;opacity:.7">${escHtml((h.name||'').split(' ')[0])}</div>
       </div>`;

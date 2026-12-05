@@ -289,16 +289,15 @@ function _icsDtStamp(d?: Date): string {
   return dd.getUTCFullYear() + pad(dd.getUTCMonth() + 1) + pad(dd.getUTCDate())
     + 'T' + pad(dd.getUTCHours()) + pad(dd.getUTCMinutes()) + pad(dd.getUTCSeconds()) + 'Z';
 }
-function buildICSForPhysician(practice: any, physId: number, physName: string): string {
+function buildICSForPhysician(practice: any, physId: number, physName: string, today = new Date()): string {
   // Window: 30 days ago through 365 days ahead. Calendar clients
   // can cache more, but no client needs older shifts.
-  const today = new Date();
-  const start = new Date(today); start.setDate(start.getDate() - 30);
-  const end   = new Date(today); end.setDate(end.getDate() + 365);
+  const start = new Date(today); start.setUTCDate(start.getUTCDate() - 30);
+  const end   = new Date(today); end.setUTCDate(end.getUTCDate() + 365);
   const startISO = start.toISOString().slice(0, 10);
   const endISO   = end.toISOString().slice(0, 10);
   const events: string[] = [];
-  const stamp = _icsDtStamp();
+  const stamp = _icsDtStamp(today);
   // Helper to emit one VEVENT for an all-day "block".
   function emit(uid: string, dateISO: string, summary: string, description: string){
     if (!dateISO || dateISO < startISO || dateISO > endISO) return;
@@ -353,7 +352,25 @@ function buildICSForPhysician(practice: any, physId: number, physName: string): 
       c.irGroup ? `IR group: ${c.irGroup}` : '',
       c.notes ? `Notes: ${c.notes}` : '',
     ].filter(Boolean).join('\n');
-    emit(`irc-${c.id}`, c.date, summary, desc);
+    const clock = practice.shiftTimes?.['IR Call'] || practice.cfg?.shiftTimes?.['IR Call'] || {};
+    const validTime = (value: unknown) => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+    const from = validTime(clock.start || clock.dep) ? (clock.start || clock.dep) : '17:00';
+    const until = validTime(clock.end || clock.ret) ? (clock.end || clock.ret) : '07:00';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(c.date)) continue;
+    const last = new Date(c.date + 'T12:00:00Z');
+    if (!Number.isFinite(last.getTime())) continue;
+    last.setUTCDate(last.getUTCDate() + (c.callType === 'weekend' ? 3 : until <= from ? 1 : 0));
+    const lastISO = last.toISOString().slice(0, 10);
+    if (c.date > endISO || lastISO < startISO ||
+        (lastISO === startISO && until === '00:00' && c.date < startISO)) continue;
+    // Roster times are local wall-clock times, as in the personal download.
+    events.push([
+      'BEGIN:VEVENT', 'UID:irc-' + c.id + '@radscheduler.app', 'DTSTAMP:' + stamp,
+      'DTSTART:' + _icsDateLocal(c.date) + 'T' + from.replace(':', '') + '00',
+      'DTEND:' + _icsDateLocal(lastISO) + 'T' + until.replace(':', '') + '00',
+      'SUMMARY:' + _icsEscape(summary), 'DESCRIPTION:' + _icsEscape(desc),
+      'CATEGORIES:RadScheduler', 'TRANSP:OPAQUE', 'END:VEVENT',
+    ].join('\r\n'));
   }
   // Weekend calls
   for (const w of (practice.weekendCalls || [])) {

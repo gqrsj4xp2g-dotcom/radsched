@@ -25,6 +25,10 @@ function previewAA(){
   // since the next semi-build will pick up where we left off.
   const period = document.getElementById('aa-period')?.value || 'month';
   const preview=[],gaps=[];
+  // rs-v144: the slots this preview finds nobody for. A preview writes nothing — it used to post each one
+  // to the Shift Market on the spot (and take ids) before anything was applied; Apply posts them now
+  // (_aaOpenShiftsToPost / _aaPostGaps, outside this block).
+  const gapPosts=[];
   const cells = _filterCellsByPeriod(buildCal(ym), period);
   // DR auto-assign candidate pool: DR-role and MIXED-role physicians with
   // drFte > 0. Previously this filter used `role === 'DR'` which silently
@@ -193,8 +197,7 @@ function previewAA(){
               // Gap messaging includes the specialty when targeted
               const gapLabel = targetSub ? `${c.date} ${st.name} ${sh} (${targetSub})` : `${c.date} ${st.name} ${sh}`;
               gaps.push(gapLabel);
-              if(!S.openShifts.find(o=>o.date===c.date&&o.site===st.name&&o.shiftType===sh+' Shift'&&(!targetSub||o.sub===targetSub)))
-                S.openShifts.push({id:S.nextId++,date:c.date,shiftType:sh+' Shift',sub:targetSub||'',site:st.name,group:'DR',claimedBy:null,notes:''});
+              gapPosts.push({kind:'wd',date:c.date,site:st.name,shiftType:sh+' Shift',sub:targetSub||'',targetSub:targetSub||''});
               return;
             }
             // Assigned sub: targeted one if specified, else physician's primary
@@ -244,7 +247,8 @@ function previewAA(){
       // gaps posted) for it. A Friday-before or Monday-after holiday does
       // NOT affect the Sat–Sun weekend by itself unless the holiday block's
       // dates include a weekend day. The Holiday Definitions tab (with the
-      // federal-holiday fallback) is authoritative for what's a holiday.
+      // fallback for an undefined call holiday's own day) is authoritative
+      // for what's a holiday.
       const sunDate = addDays(c.date, 1);
       const satIsHoliday = isHolidayBlackout(c.date);
       const sunIsHoliday = isHolidayBlackout(sunDate);
@@ -302,15 +306,13 @@ function previewAA(){
               preview.push({type:'wk',physId:p.id,satDate:c.date,sunDate,sub,site:'',ctype:'Primary',wshift,notes:'Auto'});
               cnt[p.id].wk++;
             } else {
-              // No candidates — post EVERY remaining unfilled slot of this
-              // sub+shift to the shift market (not just the first), deduped
-              // against unclaimed posts already there so re-previewing never
-              // double-posts, then stop looping the same empty pool.
-              let _osDup=(S.openShifts||[]).filter(o=>o.shiftType==='Weekend Call'&&!o.claimedBy&&o.date===c.date&&(o.sub||'')===sub&&(o.wshift||(o.notes==='Swing shift'?'swing':'day'))===wshift).length;
+              // No candidates — EVERY remaining unfilled slot of this sub+shift
+              // is a gap (not just the first); Apply posts each to the shift
+              // market, deduped against unclaimed posts already there so a
+              // re-run never double-posts. Then stop looping the same empty pool.
               for(let miss=ex;miss<_wkndNeedCount(need,wshift);miss++){
                 gaps.push(`Weekend ${c.date} ${sub||'General'} (${wshift})`);
-                if(_osDup>0){ _osDup--; continue; }
-                S.openShifts.push({id:S.nextId++,date:c.date,shiftType:'Weekend Call',sub,site:'At Home / Remote',group:'DR',claimedBy:null,wshift,notes:wshift==='swing'?'Swing shift':'Day shift'});
+                gapPosts.push({kind:'wk',date:c.date,sub,wshift});
               }
               break;
             }
@@ -322,7 +324,11 @@ function previewAA(){
     // Stash excluded weekends in a module-level var so the UI render can show them
     S._lastAAExcludedHolidayWknds = excludedWeekends;
   }
-  S.aaPreview=preview;
+  // rs-v144: the stash is not a change to the practice — it used to mark it changed (a save, an undo step).
+  { const _r0=_isRestoring; _isRestoring=true; try{ S.aaPreview=preview; } finally { _isRestoring=_r0; } }
+  // What Apply will post for the gaps (nothing is posted now), and how many are on the market already.
+  const _toPost=(typeof _aaOpenShiftsToPost==='function')?_aaOpenShiftsToPost(gapPosts):[];
+  if(typeof _aaSetGapPlan==='function') _aaSetGapPlan(preview,gapPosts);
   const hospPrev=preview.filter(a=>a.type==='wd');
   const homePrev=preview.filter(a=>a.type==='home');
   const wkPrev=preview.filter(a=>a.type==='wk');
@@ -334,11 +340,12 @@ function previewAA(){
   const excluded = S._lastAAExcludedHolidayWknds || [];
   if(excluded.length){
     html += `<div class="note ni" style="margin-bottom:10px;font-size:11px">
-      <strong>🏖 ${excluded.length} holiday weekend${excluded.length>1?'s':''} skipped (Sat or Sun is a defined holiday)</strong> — covered by Holiday Auto-Assign:
+      <strong>🏖 ${excluded.length} holiday weekend${excluded.length>1?'s':''} skipped (Sat or Sun is a holiday)</strong> — holiday call covers ${excluded.length>1?'them':'it'}, not regular weekend call:
       <div style="margin-top:6px;font-family:monospace;line-height:1.6;max-height:120px;overflow-y:auto">
         ${excluded.map(x=>{
-          const name = x.reason?.name || '—';
-          return `Sat ${escHtml(x.satDate)} + Sun ${escHtml(addDays(x.satDate,1))} → both part of "${escHtml(name)}" (Holiday Call → Define Holidays)`;
+          // rs-v144: the real reason — a definition, or a call holiday nobody defined yet (never named as a definition)
+          const why = (typeof _holBlackoutWhy==='function' && _holBlackoutWhy(x.matchedDate)) || `part of "${x.reason?.name || '—'}"`;
+          return `Sat ${escHtml(x.satDate)} + Sun ${escHtml(addDays(x.satDate,1))} → ${escHtml(why)}`;
         }).join('<br>')}
       </div>
     </div>`;
@@ -346,7 +353,7 @@ function previewAA(){
 
   // ── FTE Attainment Table ──────────────────────────────────────────────────
   html+=`<div class="card mb10" >
-    <div class="card-title" style="font-size:12px">FTE Attainment — ${new Date(ym+'-01').toLocaleString('default',{month:'long',year:'numeric'})}
+    <div class="card-title" style="font-size:12px">FTE Attainment — ${parseDateLocal(ym+'-01').toLocaleString('default',{month:'long',year:'numeric'})}
       <span style="font-size:10px;font-weight:400;color:var(--txt3);margin-left:6px">Targets adjusted for vacation/blackout days</span>
     </div>
     <div class="scroll-x"><table><thead><tr>
@@ -391,12 +398,23 @@ function previewAA(){
     html+='</tbody></table></div>';
   }
   if(homePrev.length) html+=`<div class="note ni mt8" >+ ${homePrev.length} at-home fills for unscheduled DR physicians.</div>`;
-  if(gaps.length) html+=`<div class="note nw mt8" >${gaps.length} gap(s) — open shifts created.</div>`;
+  // rs-v144: nothing is posted by a preview. Say what Apply will post, and what is on the market already.
+  if(gaps.length){
+    const _n=_toPost.length, _rest=gaps.length-_n, _one=gaps.length===1;
+    html+=`<div class="note nw mt8" >${gaps.length} gap${_one?'':'s'} — nobody is eligible. `
+      +(_rest===0 ? `Apply posts ${_one?'it':'them'} to the Shift Market as ${_one?'an open shift':'open shifts'}.`
+        : _n===0 ? `${_one?'An open shift for it is':'Open shifts for them are'} on the Shift Market already, so Apply posts nothing more.`
+        : `Apply posts ${_n} open shift${_n===1?'':'s'} to the Shift Market; the other ${_rest} gap${_rest===1?' is':'s are'} covered by an open shift already there.`)
+      +`</div>`;
+  }
   document.getElementById('aa-box').innerHTML=html;
-  document.getElementById('aa-apply').style.display=preview.length?'inline-block':'none';
+  document.getElementById('aa-apply').style.display=(preview.length||_toPost.length)?'inline-block':'none';
 }function applyAA(){
   if(!_adminOnly('apply auto-assign'))return;
-  if(!S.aaPreview.length){ if(typeof _toast==='function') _toast('Run Preview first to see what will be assigned.','info'); return; }
+  // rs-v144: the gaps of the preview being applied are posted here (a preview no longer posts them). Only
+  // the gaps of THIS preview: a preview that was reset or replaced since posts nothing.
+  const _gapPosts=(typeof _aaTakeGapPlan==='function')?_aaTakeGapPlan(S.aaPreview):[];
+  if(!S.aaPreview.length&&!_gapPosts.length){ if(typeof _toast==='function') _toast('Run Preview first to see what will be assigned.','info'); return; }
   const toApply=[...S.aaPreview];
   S.aaPreview=[];
   let applied=0;
@@ -421,8 +439,9 @@ function previewAA(){
   // and unfilled-slots tab all reflect the new state on subsequent
   // apply runs. Without this, the second-and-later applies looked
   // like they did nothing on the calendar.
+  const _posted=(typeof _aaPostGaps==='function')?_aaPostGaps(_gapPosts):0;
   if(typeof _afterMutation === 'function') _afterMutation();
   const skipped=toApply.length-applied;
-  document.getElementById('aa-box').innerHTML=`<div class="note ${skipped?'nw':'ns'}">${applied} shifts applied.${skipped?' '+skipped+' skipped after eligibility changed. Run Preview again.':''}</div>`;
+  document.getElementById('aa-box').innerHTML=`<div class="note ${skipped?'nw':'ns'}">${applied} shifts applied.${_gapPosts.length?' '+_posted+' uncovered shifts posted to the Shift Market.':''}${skipped?' '+skipped+' skipped after eligibility changed. Run Preview again.':''}</div>`;
   S.aaPreview=[];document.getElementById('aa-apply').style.display='none';
 }

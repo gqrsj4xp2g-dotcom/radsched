@@ -202,7 +202,9 @@ function renderDash(){
   const hc={};
   const _hcSeen=new Set();
   S.holidays.forEach(h=>{
-    const key=`${h.physId}|${h.name}|${h.year}|${h.group}`;
+    // rs-v144: the Year a holiday COUNTS under (_holRowYear), as the Counter files it — a New Year's
+    // still filed under its January year counted here as one more holiday.
+    const key=`${h.physId}|${_holCountName(h.name)}|${_holRowYear(h)}|${h.group}`;
     if(_hcSeen.has(key)) return;
     _hcSeen.add(key);
     if(!hc[h.physId])hc[h.physId]=0;
