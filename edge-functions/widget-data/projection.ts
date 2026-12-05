@@ -33,8 +33,10 @@ export function projectWidgetData(practice: Row, physicianId: number | string) {
     ...labels, ...irShifts.map(s => 'IR ' + (s.shift || ''))])];
   const config = practice.cfg || {};
   const shiftTimes: Row = Object.create(null);
-  for (const label of labels) {
-    if (Object.hasOwn(config.shiftTimes || {}, label)) shiftTimes[label] = fields(config.shiftTimes[label], ['dep', 'ret']);
+  const timeLabels = new Set([...labels, ...irShifts.map(s => 'IR ' + (s.shift || ''))]);
+  for (const label of timeLabels) {
+    const window = practice.shiftTimes?.[label] || config.shiftTimes?.[label];
+    if (window) shiftTimes[label] = fields(window, ['start', 'end', 'dep', 'ret']);
   }
 
   // Older schedules used driveTimes[physicianId][site]; expose both formats
