@@ -59,6 +59,20 @@ function hl7Date(s?: string): string {
   return isNaN(t) ? "" : new Date(t).toISOString();
 }
 
+// Keep the performing site's calendar date. UTC conversion can move an exam
+// into a different fee year. Partial dates cannot establish a service day.
+function serviceDate(value: unknown, hl7 = false): string {
+  if (typeof value !== "string") return "";
+  const raw = value.trim();
+  const match = hl7
+    ? /^(\d{4})(\d{2})(\d{2})(?:(?:[01]\d|2[0-3])(?:[0-5]\d(?:[0-5]\d(?:\.\d+)?)?)?)?(?:[+-](?:[01]\d|2[0-3])[0-5]\d)?(?:\^[DHMS])?$/.exec(raw)
+    : /^(\d{4})-(\d{2})-(\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/.exec(raw);
+  if (!match || match[1] === "0000") return "";
+  const day = match.slice(1, 4).join("-");
+  const parsed = new Date(day + "T00:00:00Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day ? day : "";
+}
+
 // ── HL7 v2 ORU^R01 parse — one Report per OBR group (multi-procedure safe) ──
 function parseHL7(raw: string): ParseResult {
   const text = (typeof raw === "string" ? raw : "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
@@ -86,6 +100,7 @@ function parseHL7(raw: string): ParseResult {
       const obr32 = p[32] || "";
       if (obr32) cur.meta.interpreter = hl7Name(obr32);
       cur.meta.signed_at = hl7Date(p[22]) || hl7Date(p[7]);
+      cur.meta.service_date = serviceDate(p[7], true);
       groups.push(cur);
     } else if (p[0] === "OBX" && cur) {
       const vt = p[2] || "";
@@ -107,6 +122,7 @@ function parseFHIR(res: any): ParseResult {
   meta.accession = acsnIdentifier(res.identifier) || res.id || "";
   meta.exam = res.code?.text || res.code?.coding?.[0]?.display || "";
   meta.signed_at = res.issued || res.effectiveDateTime || "";
+  meta.service_date = serviceDate(res.effectiveDateTime ?? res.effectivePeriod?.start);
   // Prefer the interpreting radiologist (resultsInterpreter) over performer
   // (frequently the issuing organization); skip Organization references.
   meta.interpreter = pickInterpreter(res.resultsInterpreter) || pickInterpreter(res.performer) || "";
@@ -300,6 +316,7 @@ serve(async (req: Request) => {
     meta: {
       accession: payload.accession || "", mrn: payload.mrn || "", patient_name: payload.patient_name || "",
       exam: payload.exam || "", interpreter: payload.interpreter || payload.reading_physician || "",
+      service_date: serviceDate(payload.service_date ?? payload.date_of_service),
       signed_at: payload.signed_at || "", modality: payload.modality || "", body_part: payload.body_part || "",
     },
     body: payload.report_text || payload.text || "",
@@ -371,6 +388,8 @@ serve(async (req: Request) => {
       interpreter_raw: cap(meta.interpreter, 200),
       phys_id,
       signed_at: signedAt,
+      // Omission on an old or undated message preserves a known service date on conflict.
+      ...(meta.service_date ? { service_date: meta.service_date } : {}),
       source: fmt || "json",
     }, { onConflict: "practice_id,report_uid" });
     if (upErr) { results.push({ error: upErr.message }); continue; }
