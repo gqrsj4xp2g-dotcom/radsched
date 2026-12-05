@@ -125,12 +125,8 @@ function buildPractice(ym) {
 // Runs in the page: another session's save arrives (what the realtime, poll and other-tab handlers do).
 // `patch` = that session also changed fields of one IR call ({ id, …fields }), removed it ({ id, gone: true })
 // or changed fields of one physician ({ physician: { id, …fields } }).
-// The save lands on the (mock) server first, as a real one does: the row now holds it and its stamp.
-// Without that, this tab's own pending save (the boot render of the dashboard logs its coverage-gap
-// audit row, and the save of it fires 1.5 s later, mid-test) compared against a server that never saw
-// the remote save, conflicted, and every later remote save was then refused while that conflict waited
-// (rs-v125, by design): the test passed or failed by when that timer fired.
-function remoteSave([ym, on, patch]) {
+async function remoteSave([ym, on, patch]) {
+  await window.__rsMockSupabase.__flushFixtureEdits();
   const d = {};
   _PERSISTED_KEYS.forEach(k => { if (S[k.key] !== undefined) d[k.key] = JSON.parse(JSON.stringify(S[k.key])); });
   const add = window.__newRecords(ym);
@@ -138,13 +134,7 @@ function remoteSave([ym, on, patch]) {
   if (patch && patch.physician) Object.assign(d.physicians.find(p => p.id === patch.physician.id), patch.physician);
   else if (patch && patch.gone) d.irCalls = d.irCalls.filter(c => c.id !== patch.id);
   else if (patch) Object.assign(d.irCalls.find(c => c.id === patch.id), patch);
-  S._lastLocalChange = 0; S._lastSaved = new Date(); d.savedAt = new Date(Date.now() + 60000).toISOString();
-  const stamp = d.savedAt, rows = window.__rsMockSupabase.__rows, row = { id: _ROW_ID, data: JSON.stringify(d), saved_at: stamp };
-  const at = rows.findIndex(x => String(x.id) === String(_ROW_ID));
-  if (at >= 0) rows[at] = row; else rows.push(row);
-  const r = window.__measure(() => { _applyRemoteData(d); _refreshCurrentPage(); });
-  if (S._remoteSavedAt !== stamp) throw new Error('the save from another session was not applied; sync log: ' + JSON.stringify(rsSyncLog().slice(-3)));
-  return r;
+  return window.__measure(() => { window.__rsMockSupabase.__deliverRevision(d); _refreshCurrentPage(); });
 }
 
 const go = (page, pg, tab) => page.evaluate(([pg, tab]) => window.__go(pg, tab), [pg, tab || null]);

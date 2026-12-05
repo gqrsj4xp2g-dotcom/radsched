@@ -47,7 +47,7 @@ test('A1-3 / a2-F3: a North physician assigned IR South\'s Thanksgiving is on SO
     out.rows = S.holidays.filter(h => h.name === 'Thanksgiving' && h.year === 2027).map(h => h.group + ' ' + h.date + ' ' + h.physId).sort();
     out.after = slots();
     out.shift = S.irShifts.filter(s => s.physId === 26388 && s.date === '2027-11-25').map(s => s.site + '|' + s.irGroup);
-    out.reload = F.reload();
+    out.reload = await F.reload();
     out.afterLoad = slots();
     return out;
   `);
@@ -72,7 +72,7 @@ test('a2-F3: a physician with no primary group who takes call in South holds Sou
     _isRestoring = true; ['2027-11-25', '2027-11-27', '2027-11-28'].forEach((date, i) => S.holidays.push({ id: 995000 + i, year: 2027, name: 'Thanksgiving', date, physId: 900001, group: 'IR-South', notes: 'Auto-lottery (weighted)' })); _isRestoring = false;
     _resyncAllHolidaysCore(); _markDateIdxDirty();
     const out = { south: holCalls('South', '2027-11-25', '2027-11-26'), north: holCalls('North', '2027-11-25', '2027-11-26') };
-    out.reload = F.reload(); out.southAfterLoad = holCalls('South', '2027-11-25', '2027-11-26');
+    out.reload = await F.reload(); out.southAfterLoad = holCalls('South', '2027-11-25', '2027-11-26');
     return out;
   `);
   // rs-v141: South [] — a holder with no group of their own was not mirrored at all
@@ -101,9 +101,9 @@ test('A1-3: a holiday holder moved South → North on the Physicians page is tol
     out.told = toasts.find(m => /holiday call/i.test(m)) || '';
     out.audit = (S.auditLog || []).some(e => e.action === 'phys.irGroupWithHolidayCall');
     out.rows = S.holidays.filter(h => h.physId === 103840 && h.name === 'Thanksgiving').map(h => h.group + ' ' + h.date).sort();
-    out.reload1 = F.reload();
+    out.reload1 = await F.reload();
     out.afterLoad = slots();
-    out.reload2 = F.reload();
+    out.reload2 = await F.reload();
     // A1-11: the holder has left the pool — deleting the assignment still takes the pool's holiday calls and the paired shift
     nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]')); await wait(40);
     holTab('assignments', document.querySelectorAll('#hol-tabs .tab')[1]); await wait(30);
@@ -137,13 +137,13 @@ test('a2-F8: this season\'s two collisions (IR South Christmas weekend 2026, Dec
     out.rows0 = S.holidays.length;
     // the same rows in another order: nothing moves, nothing is saved
     { const r0 = _isRestoring; _isRestoring = true; S.holidays = S.holidays.slice().reverse(); _isRestoring = r0; }
-    out.reload = F.reload();
+    out.reload = await F.reload();
     const C2 = cal();
     out.flipped = Object.keys(C).filter(k => C[k] !== C2[k]).map(k => k + ': ' + C[k] + ' → ' + C2[k]);
     // what rs-v141 left behind: a paired shift for the holder who is NOT on call (201 on Dec 31) is taken back, once
     _isRestoring = true; S.irShifts.push({ id: 998001, physId: 201, date: '2026-12-31', shift: '1st', site: 'CHS', sub: '', notes: 'Auto-paired with IR call (holiday-sync)', irGroup: 'South' }); _isRestoring = false; _markDateIdxDirty();
-    const rl = F.reload();
-    out.leftover = { gone: !S.irShifts.some(s => s.id === 998001), saved: rl.saves > 0, thenQuiet: F.reload().saves };
+    const rl = await F.reload();
+    out.leftover = { gone: !S.irShifts.some(s => s.id === 998001), saved: rl.saves > 0, thenQuiet: (await F.reload()).saves };
     out.rowsKept = S.holidays.length === out.rows0;
     // Holiday Call → Assignments
     nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]')); await wait(40);
@@ -216,7 +216,7 @@ test('a2-F8: "Keep" settles a collision — the owner picks, only then the other
     renderHolTable(); _undoLastSnapAt = 0;
     { const b2 = [...document.querySelectorAll('#holt-assignments .hol-conflict-keep')].find(b => /Keep S205/.test(b.textContent)); if (b2) b2.click(); await wait(120); }
     out.again = S.irCalls.filter(c => c.irGroup === 'South' && c.callType === 'weekend' && c.date === '2026-12-25').map(c => c.physId);
-    out.reload = F.reload().saves;
+    out.reload = (await F.reload()).saves;
     return out;
   `);
   expect(r.dialog).toMatch(/S205, T keeps IR South, the weekend call of Fri Dec 25, 2026 \(Fri→Mon\)\. This removes S206, T's “Christmas Day” assignment for Fri–Sun Dec 25–27, 2026\./);
@@ -278,14 +278,14 @@ test('A1-11: a holder whose IR FTE was set to 0 — deleting the assignment take
     _isRestoring = true; S.physicians.find(p => p.id === 103840).irFte = 0; _isRestoring = false;
     // what the Physicians page tells the admin on that save
     out.note = typeof _holGroupChangeNote === 'function' ? _holGroupChangeNote(S.physicians.find(p => p.id === 103840), 'South', 1) : '';
-    out.reloadFte0 = F.reload().same;                         // the assignment stands: its call stays as it is
+    out.reloadFte0 = (await F.reload()).same;                         // the assignment stands: its call stays as it is
     out.afterFte0 = mine();
     nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]')); await wait(40);
     holTab('assignments', document.querySelectorAll('#hol-tabs .tab')[1]); await wait(30);
     for (let i = 0; i < 4; i++) { const h = S.holidays.find(x => x.physId === 103840 && x.name === 'Thanksgiving' && x.year === 2027); if (!h) break; await deleteHoliday(h.id); await wait(40); }
     out.rows = S.holidays.filter(x => x.physId === 103840 && x.name === 'Thanksgiving').length;
     out.after = mine();
-    F.reload(); out.afterLoad = mine();
+    await F.reload(); out.afterLoad = mine();
     return out;
   `);
   expect(r.before).toEqual({ calls: ['daily 2027-11-25 Thanksgiving (Holiday)', 'weekend 2027-11-26 Thanksgiving (Holiday)'], shifts: ['Auto-paired with IR call (holiday-sync)'] });
@@ -333,7 +333,7 @@ test('A1-6 / a2-F7: editing or removing a holiday call on the IR call list (or t
       out.sickSaid = said.slice(); }
     out.afterTry = cal();
     out.pairedShift = S.irShifts.filter(s => s.physId === 103840 && s.date === '2027-11-25').length;
-    out.reload = F.reload();
+    out.reload = await F.reload();
     out.afterLoad = cal();
     // week grid: the holiday call has no ✕ / Remove
     document.getElementById('irb-week').value = '2027-11-22'; document.getElementById('irb-grp').value = 'South';
@@ -535,7 +535,7 @@ test('v144-A1-04: a holder whose IR FTE went to 0 keeps the holiday call on the 
     P.build({ defs, rows, sync: true });
     const p = _physById(1); _isRestoring = true; p.irFte = 0; p.role = 'MIXED'; p.drFte = 1; _isRestoring = false;
     out.note = _holGroupChangeNote(p, 'South', 1);
-    out.load = P.load();
+    out.load = await P.load();
     out.on0 = P.onCall(['2027-11-25'], 'South');
     await P.nav('assignments');
     startEditHoliday(9000); await P.wait(10);
@@ -543,7 +543,7 @@ test('v144-A1-04: a holder whose IR FTE went to 0 keeps the holiday call on the 
     P.gesture(); saveEditHoliday(9000); await P.wait(10);
     out.rows = S.holidays.map(h => `${h.physId} ${h.date} ${h.group}`);
     out.on1 = P.onCall(['2027-11-25'], 'South');
-    out.reload = P.load();
+    out.reload = await P.load();
     out.on2 = P.onCall(['2027-11-25'], 'South');
     out.unfilledSouth = S.holidayDefs.flatMap(d => _holOpenIRCall(d).filter(o => o.pool === 'South').map(o => o.kind));
     return out;
@@ -578,7 +578,7 @@ test('v144-A1-04b: a second holder added on the slot of a holder whose IR FTE we
     out.kept = P.onCall(['2027-12-24'], 'South');
     out.keptRows = P.rows('IR-South');
     out.keptConflicts = _holIRConflicts().length;
-    out.keptLoad = P.load();
+    out.keptLoad = await P.load();
     out.keptOn2 = P.onCall(['2027-12-24'], 'South');
     return out;
   }, {
@@ -652,7 +652,7 @@ test('v144-A1-06: an IR pool with two holiday slots, both filled (as Auto-Assign
     out.keep = document.querySelectorAll('#hol-conflicts .hol-conflict-keep').length;
     out.sanity = (_SANITY_CHECKS.find(c => c.id === 'holiday-ir-two-holders').fn() || {}).status;
     out.check = P.check();
-    out.load = P.load();
+    out.load = await P.load();
     return out;
   }, { defs: [defY(1, 'Thanksgiving', 2027, TG27, { irSlotsByGroup: { South: 2 } })], rows: rowsY(9000, 'Thanksgiving', 2027, TG27, 1, 'IR-South').concat(rowsY(9100, 'Thanksgiving', 2027, TG27, 2, 'IR-South')) });
   expect(r.open).toBe(0);                                           // 2 slots, 2 holders: full, by the page's own count
@@ -671,7 +671,7 @@ test('v144-A1-09: a load writes no audit entry when nothing changed — a holida
     const P = window.A1, out = {};
     P.build({ defs, rows, phys: L => { const p = L.find(x => x.id === 1); p.role = 'MIXED'; p.drFte = 0.5; p.irFte = 0.5; } });
     _isRestoring = true; S.drShifts = [{ id: 7001, physId: 1, date: '2027-11-25', shift: '1st', site: 'CHS', sub: '' }]; _isRestoring = false;
-    out.l1 = P.load(); out.l2 = P.load(); out.l3 = P.load();
+    out.l1 = await P.load(); out.l2 = await P.load(); out.l3 = await P.load();
     out.audits = P.audits();
     return out;
   }, { defs: [defY(1, 'Thanksgiving', 2027, ['2027-11-25'])], rows: rowsY(9000, 'Thanksgiving', 2027, ['2027-11-25'], 1, 'IR-South') });
@@ -691,7 +691,7 @@ test('v144-A1-10: removing the physician who is on a two-holder slot puts the ot
     P.gesture(); removePhys(2); await P.wait(30);
     out.on1 = P.onCall(['2027-12-24'], 'South');
     out.check = P.check();
-    out.load = P.load();
+    out.load = await P.load();
     return out;
   }, {
     defs: [defY(1, 'Christmas Day', 2027, XM27), defY(2, 'Christmas Eve', 2027, ['2027-12-23', '2027-12-24'])],

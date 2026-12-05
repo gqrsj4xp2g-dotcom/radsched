@@ -292,18 +292,19 @@ test('Bring existing holidays in line, on the live data: exactly the Thanksgivin
     const KEYS = ['holidayDefs', 'holidays', 'irCalls', 'irShifts', 'drShifts', 'weekendCalls'];
     const snap = () => JSON.stringify(KEYS.map(k => S[k]).concat([S.nextId]));
     // another session's save arrives = what a load does (the holiday re-sync runs inside it)
-    const load = () => {
+    const load = async () => {
+      await window.__rsMockSupabase.__flushFixtureEdits();
       const d = {}; _PERSISTED_KEYS.forEach(k => { if (S[k.key] !== undefined) d[k.key] = clone(S[k.key]); });
-      S._lastLocalChange = 0; S._lastSaved = new Date(); d.savedAt = new Date(Date.now() + 60000).toISOString();
-      const q0 = _dirtySeq, s0 = snap(); _applyRemoteData(d);
+
+      const q0 = _dirtySeq, s0 = snap(); window.__rsMockSupabase.__deliverRevision(d);
       return { saves: _dirtySeq - q0, same: snap() === s0 };
     };
     _isRestoring = true;
     S.holidayDefs = clone(fx.holidayDefs); S.holidays = clone(fx.holidaysIR); S.irCalls = clone(fx.irCallsSample);
     S.nextId = 300000;
     _isRestoring = false; if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
-    load(); await wait(30);                                   // settle: the load-time holiday re-sync, as on the live app
-    const quietBefore = load();                               // control: a load that changes nothing saves nothing
+    await load(); await wait(30);                                   // settle: the load-time holiday re-sync, as on the live app
+    const quietBefore = await load();                               // control: a load that changes nothing saves nothing
     await wait(600);
     const out = { quietBefore };
     const who = () => ({ rows: S.holidays.filter(h => h.date >= '2026-12-31' && h.date <= '2027-01-03').map(h => `${h.id}:${h.name}:${h.date}:${h.group}:${h.physId}`).sort(),
@@ -348,7 +349,7 @@ test('Bring existing holidays in line, on the live data: exactly the Thanksgivin
     previewHolAlign(); await applyHolAlign(); await wait(50);
     out.reapplied = snap() === applied;
     await wait(600);
-    out.reload = load();
+    out.reload = await load();
     out.afterReload = snap() === applied;
     return out;
   }, { BUILD, fx });

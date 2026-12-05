@@ -87,7 +87,7 @@ const PRELUDE = `
   const T = s => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
   const clone = x => JSON.parse(JSON.stringify(x));
   const fresh = () => { _markDateIdxDirty(); if (typeof _invalidateCountCaches === 'function') _invalidateCountCaches(); };
-  const buildLive = (o) => {
+  const buildLive = async (o) => {
     o = o || {};
     P.build({});
     _isRestoring = true;
@@ -106,7 +106,7 @@ const PRELUDE = `
     S.holNeeds = o.holNeeds || {};
     S.nextId = 200000;
     _isRestoring = false; fresh();
-    P.load();
+    await P.load();
     _undoStack = []; _redoStack = []; _undoLastSnapAt = 0; S.auditLog = [];
     P.asked.length = 0; P.toasts.length = 0; P.mails.length = 0;
   };
@@ -182,7 +182,7 @@ test('a regular call put on an idle holiday Monday goes, and is named, when the 
     // (a) S1 (IR FTE 0) holds Labor Day 2027 (Sat–Mon): nobody is on its call. A regular IR South call is put on the
     // holiday Monday from the week grid (the app asks, as rs-v145 lets it), then S1's IR FTE is given back.
     P.build({ defs: [defYf(500, 'Labor Day', 2027, LD)], rows: rowsYf(600, 'Labor Day', 2027, LD, 1, 'IR-South'), phys: zero(1), sync: true });
-    P.load();
+    await P.load();
     S.irShifts.push({ id: 90001, physId: 2, date: '2027-09-06', shift: '1st', site: 'CHS', sub: '', notes: '', irGroup: 'South' });
     P.asked.length = 0;
     gridAdd(2, '2027-09-06', 'daily', 'South');
@@ -193,12 +193,12 @@ test('a regular call put on an idle holiday Monday goes, and is named, when the 
     out.saveMonday = P.onCall(['2027-09-06'], 'South');
     out.saveToasts = P.toasts.filter(t => /regular/.test(t));
     out.saveAudit = P.audits(/replacedRegularCall/).length;
-    out.saveLoad = P.load();
+    out.saveLoad = await P.load();
     out.saveAfterLoad = P.onCall(['2027-09-06'], 'South');
     // (b) two holders with no IR FTE, a regular Monday call put there, then "Keep S1" on the conflict
     P.build({ defs: [defYf(500, 'Labor Day', 2027, LD)], rows: rowsYf(600, 'Labor Day', 2027, LD, 1, 'IR-South').concat(rowsYf(610, 'Labor Day', 2027, LD, 2, 'IR-South')),
       phys: list => { zero(1)(list); zero(2)(list); }, sync: true });
-    P.load();
+    await P.load();
     S.irShifts.push({ id: 90002, physId: 3, date: '2027-09-06', shift: '1st', site: 'STFS', sub: '', notes: '', irGroup: 'South' });
     gridAdd(3, '2027-09-06', 'daily', 'South');
     out.keepAdded = P.onCall(['2027-09-06'], 'South');
@@ -209,7 +209,7 @@ test('a regular call put on an idle holiday Monday goes, and is named, when the 
     out.keepToasts = P.toasts.filter(t => /regular/.test(t));
     // (c) the control: the same idle Monday, the block handed to S3 with ↔ — the regular call goes and is named
     P.build({ defs: [defYf(500, 'Labor Day', 2027, LD)], rows: rowsYf(600, 'Labor Day', 2027, LD, 1, 'IR-South'), phys: zero(1), sync: true });
-    P.load();
+    await P.load();
     S.irShifts.push({ id: 90001, physId: 2, date: '2027-09-06', shift: '1st', site: 'CHS', sub: '', notes: '', irGroup: 'South' });
     gridAdd(2, '2027-09-06', 'daily', 'South');
     await P.nav('assignments');
@@ -242,7 +242,7 @@ test('when the only holder of an IR holiday has no IR FTE, Define Holidays, the 
   const r = await runA(page, `
     P.build({ defs: [defYf(500, 'Thanksgiving', 2027, TG27)],
       rows: rowsYf(600, 'Thanksgiving', 2027, TG27, 1, 'IR-South').concat(rowsYf(610, 'Thanksgiving', 2027, TG27, 11, 'IR-North')), phys: zero(1), sync: true });
-    const out = { onCall: P.onCall(['2027-11-25', '2027-11-26'], 'South'), v: views('South', '2027-11-25'), load: P.load() };
+    const out = { onCall: P.onCall(['2027-11-25', '2027-11-26'], 'South'), v: views('South', '2027-11-25'), load: await P.load() };
     await P.nav('define'); renderHolDefList();
     out.card = [...document.querySelectorAll('#holdef-list .card')].map(c => T(c.textContent)).find(t => t.startsWith('Thanksgiving 2027'));
     await P.nav('auto');
@@ -325,7 +325,7 @@ test('the draw gives a holiday that shares a day with another holiday drawn in t
     out.irBox = T(document.getElementById('haa-box').textContent);
     P.gesture(); await applyHolRandom(); await P.wait(20);
     out.irUnf = unf('2027-11', 'South');
-    out.irCheck = P.check(); out.irConflicts = slotTxt(); out.irLoad = P.load();
+    out.irCheck = P.check(); out.irConflicts = slotTxt(); out.irLoad = await P.load();
     return out;
   `);
   expect({ drOpen: r.drOpen, drSaysHeld: /Christmas \[DR\][^.]*drawn in this run/.test(r.drBox) && /those days are already held/.test(r.drBox) },
@@ -339,16 +339,16 @@ test('"Keep" writes nothing when the month was locked (here or on another device
   await bootA1(page);
   const r = await runA(page, `
     const out = {};
-    buildLive(); await P.nav('assignments');
+    await buildLive(); await P.nav('assignments');
     out.conf0 = slotTxt();
-    _rsConfirm = async o => { P.load(d => { d.lockedMonths = ['2026-12']; }); return true; };   // locked while the dialog is open
+    _rsConfirm = async o => { await P.load(d => { d.lockedMonths = ['2026-12']; }); return true; };   // locked while the dialog is open
     P.toasts.length = 0; S.auditLog = []; P.gesture(); await holConflictKeep('South', 'weekend', '2026-12-25', 205); await P.wait(10);
     out.locked = S.lockedMonths.slice();
     out.rows206 = P.rows('IR-South').filter(x => x.startsWith('206:2026-12'));
     out.audits = P.audits(/^holiday\\./); out.toasts = P.toasts.slice();
     // the control: ✕ in the same situation
-    buildLive(); await P.nav('assignments');
-    _rsConfirm = async o => { _holScopePick = 'block'; P.load(d => { d.lockedMonths = ['2026-12']; }); return true; };
+    await buildLive(); await P.nav('assignments');
+    _rsConfirm = async o => { _holScopePick = 'block'; await P.load(d => { d.lockedMonths = ['2026-12']; }); return true; };
     P.toasts.length = 0; P.gesture(); await deleteHoliday(100399); await P.wait(10);
     out.delRows206 = P.rows('IR-South').filter(x => x.startsWith('206:2026-12')); out.delToasts = P.toasts.slice();
     return out;
@@ -367,17 +367,17 @@ test('↔ Reassign moves nothing when another device reassigned the block while 
   test.setTimeout(120000);
   await bootA1(page);
   const r = await runB(page, `
-    buildLive();
+    await buildLive();
     const A0 = persisted();
     await P.nav('assignments');
     P.reassign(100399, 207, 'block');                               // device B: ↔ P206's Christmas Day 2026 block → P207
     const B = persisted();
-    P.load(d => Object.assign(d, A0));                              // this device still has the old state
+    await P.load(d => Object.assign(d, A0));                              // this device still has the old state
     _undoStack = []; S.auditLog = []; P.toasts.length = 0;
     const out = { before: P.onCall(['2026-12-25'], 'South') };
     P.gesture(); reassignHoliday(100399); await P.wait(10);          // this device: ↔ on P206's block
     out.dialog = T(document.getElementById('link-modal-body').textContent);
-    P.load(d => Object.assign(d, B)); _refreshCurrentPage();        // B's save arrives while the dialog is open (the page is redrawn, as on a pull)
+    await P.load(d => Object.assign(d, B)); _refreshCurrentPage();        // B's save arrives while the dialog is open (the page is redrawn, as on a pull)
     out.dialogOpen = document.getElementById('link-modal').classList.contains('open');
     document.getElementById('hol-reassign-sel').value = '205';
     P.gesture(); doReassignHoliday(100399); await P.wait(20);
@@ -401,7 +401,7 @@ test('✏ on the IR call list does not move a regular call onto a held holiday c
   test.setTimeout(120000);
   await bootA1(page);
   const r = await runB(page, `
-    buildLive({ more: () => {
+    await buildLive({ more: () => {
       S.irCalls.push({ id: 190001, physId: 200, date: '2027-11-23', callType: 'daily', irGroup: 'South', site: '', notes: '' });
       S.irCalls.push({ id: 190003, physId: 207, date: '2027-09-10', callType: 'weekend', irGroup: 'South', site: 'STFS', notes: '' });
       S.irCalls.push({ id: 190004, physId: 207, date: '2027-09-14', callType: 'daily', irGroup: 'South', site: '', notes: '' });
@@ -421,7 +421,7 @@ test('✏ on the IR call list does not move a regular call onto a held holiday c
     P.answer = null;
     const out = { asked: P.asked.length, onCall: P.onCall(['2027-11-25', '2027-09-03', '2027-09-06'], 'South'), dbl: dbl(), reg: regOnHol(2027), check: P.check() };
     const a0 = S.auditLog.length;
-    out.load = P.load();
+    out.load = await P.load();
     out.loadAudits = S.auditLog.slice(a0).map(a => a.action + ' ' + a.detail.physId + ' ' + a.detail.date);
     return out;
   `);
@@ -435,7 +435,7 @@ test('a regular weekday call that holiday call takes the place of goes with its 
   test.setTimeout(120000);
   await bootA1(page);
   const r = await runB(page, `
-    buildLive();
+    await buildLive();
     await P.nav('assignments');
     _rsConfirm = async () => { _holScopePick = 'block'; return true; };
     await P.del(106043); await P.del(106490);                       // Labor Day 2027 (P205) and Thanksgiving 2027 (P103840) are open again
@@ -455,7 +455,7 @@ test('a regular weekday call that holiday call takes the place of goes with its 
     out.onCall = P.onCall(['2027-09-03', '2027-09-06', '2027-11-25'], 'South');
     out.shifts = sh();
     out.toasts = P.toasts.filter(t => /took the place/.test(t));
-    out.load = P.load();
+    out.load = await P.load();
     return out;
   `);
   expect(r.regular).toEqual({ '2027-09-06': '207:daily:', '2027-11-25': '200:daily:' });
@@ -470,15 +470,15 @@ test('"Keep" says so when the physician it keeps lost their block on another dev
   test.setTimeout(120000);
   await bootA1(page);
   const r = await runB(page, `
-    buildLive();
+    await buildLive();
     const A0 = persisted();
     await P.nav('assignments');
     _rsConfirm = async () => { _holScopePick = 'block'; return true; };
     await P.del(17887);                                             // device B: ✕ P205's "Christmas" block
     const B = persisted();
-    P.load(d => Object.assign(d, A0));
+    await P.load(d => Object.assign(d, A0));
     _undoStack = []; S.auditLog = []; P.toasts.length = 0; P.asked.length = 0;
-    _rsConfirm = async o => { P.asked.push(T(String(o.bodyHtml).replace(/<[^>]+>/g, ' '))); P.load(d => Object.assign(d, B)); _refreshCurrentPage(); return true; };
+    _rsConfirm = async o => { P.asked.push(T(String(o.bodyHtml).replace(/<[^>]+>/g, ' '))); await P.load(d => Object.assign(d, B)); _refreshCurrentPage(); return true; };
     P.gesture(); await holConflictKeep('South', 'weekend', '2026-12-25', 205); await P.wait(20);
     return { asked: P.asked.slice(), rows206: P.rows('IR-South').filter(x => x.startsWith('206:2026-12')), toasts: P.toasts.slice() };
   `);
@@ -492,7 +492,7 @@ test('Undo steps back over a regular IR call edit without also undoing the holid
   test.setTimeout(120000);
   await bootA1(page);
   const r = await runB(page, `
-    buildLive({ more: () => { S.irCalls.push({ id: 190004, physId: 207, date: '2027-05-25', callType: 'daily', irGroup: 'South', site: '', notes: '' }); } });
+    await buildLive({ more: () => { S.irCalls.push({ id: 190004, physId: 207, date: '2027-05-25', callType: 'daily', irGroup: 'South', site: '', notes: '' }); } });
     _undoStack = []; _redoStack = []; _undoLastSnapAt = 0; _undoBaseline();                    // the load's undo entry
     const memorial = () => S.holidays.filter(h => h.name === 'Memorial Day' && h.year === 2027).map(h => h.physId).join(',');
     const call = () => (S.irCalls.find(c => c.id === 190004) || {}).date;
@@ -519,7 +519,7 @@ test('a DR holiday assignment kept on a date its holiday no longer has: DR Auto-
   test.setTimeout(180000);
   await bootA1(page);
   const r = await runB(page, `
-    buildLive({ more: () => { S.holidayDefs.push({ id: 120000, name: 'Black Friday', year: 2027, dates: ['2027-11-26'], drSlots: 1, irSlotsByGroup: {} }); } });
+    await buildLive({ more: () => { S.holidayDefs.push({ id: 120000, name: 'Black Friday', year: 2027, dates: ['2027-11-26'], drSlots: 1, irSlotsByGroup: {} }); } });
     S.siteSlots = {}; ['CHN', 'CHE', 'CHS', 'STFS'].forEach(s => { for (let w = 1; w <= 5; w++) S.siteSlots[s + '|' + w + '|1st'] = 1; });
     await P.nav('assignments');
     P.assign(301, '2027-11-26', 'DR', 'Black Friday', 2027);         // D301 holds DR "Black Friday" (Fri Nov 26)
@@ -527,7 +527,7 @@ test('a DR holiday assignment kept on a date its holiday no longer has: DR Auto-
     P.answer = m => /KEEP/.test(m) ? true : /remove (it|them) with the date/.test(m) ? false : true;
     P.editDef(120000, { remove: ['2027-11-26'], add: ['2027-11-29'] });
     P.answer = null;
-    const out = { kept: S.holidays.filter(h => h.group === 'DR' && h.date === '2027-11-26').map(h => h.physId), loadAfterKeep: P.load() };
+    const out = { kept: S.holidays.filter(h => h.group === 'DR' && h.date === '2027-11-26').map(h => h.physId), loadAfterKeep: await P.load() };
     nav('auto-assign', document.querySelector('.snav-item[data-pg="auto-assign"]')); await P.wait(20);
     document.getElementById('aa-mo').value = '2027-11'; document.getElementById('aa-type').value = 'weekday';
     const per = document.getElementById('aa-period'); if (per) per.value = 'month';
@@ -536,7 +536,7 @@ test('a DR holiday assignment kept on a date its holiday no longer has: DR Auto-
     P.gesture(); applyAA(); await P.wait(50);
     const on26 = () => S.drShifts.filter(s => s.date === '2027-11-26' && s.shift === '1st').map(s => s.physId).sort();
     out.booked = on26();
-    out.load = P.load();
+    out.load = await P.load();
     out.afterLoad = on26();
     return out;
   `);
