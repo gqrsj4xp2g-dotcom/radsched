@@ -7760,6 +7760,10 @@ window.RVU_REFERENCE = [
       additional_levels: 0,  additional_levels_spans: [],
       sedation_minutes: 0,   sedation_spans: [],
     };
+    // Imaging used solely to guide an intervention is not a separate
+    // diagnostic acquisition. Preserve any other diagnostic modality mention.
+    feats.modality = feats.modality.filter(span => !/^[\s-]*(?:guided|guidance)\b/i.test(text.slice(span.end,span.end+16)) &&
+      !/\bunder\s*$/i.test(text.slice(Math.max(0,span.start-12),span.start)));
     // Procedure phrases inside recommendation/conditional clauses were not performed —
     // drop them so procMap codes (port, IVC filter, drains, joint injections...) can't
     // bill off "recommend/consider X" narrative.
@@ -7870,9 +7874,9 @@ window.RVU_REFERENCE = [
     }
     if(label==="ivc_filter"){
       const actions=[
-        positive(/\b(?:placement|insertion|inserted|deployed|placed)\b/gi),
-        positive(/\breposition(?:ing|ed)?\b/gi),
-        positive(/\b(?:retrieval|retrieved|removal|removed)\b/gi)
+        positive(/\b(?:filter\s+(?:(?:was|is)\s+)?(?:placement|insertion|inserted|deployed|placed)|(?:placement|insertion)\s+of\s+(?:(?:a|an|the|new|IVC|vena|cava)\s+)*filter)\b/gi),
+        positive(/\b(?:filter\s+(?:was\s+)?reposition(?:ing|ed)?|reposition(?:ing|ed)?\s+(?:of\s+)?(?:(?:an?|the|IVC|vena|cava)\s+)*filter)\b/gi),
+        positive(/\b(?:filter\s+(?:(?:was|is)\s+)?(?:removal|retrieval|removed|retrieved)|(?:removal|retrieval)\s+of\s+(?:(?:a|an|the|existing|IVC|vena|cava)\s+)*filter)\b/gi)
       ];
       return actions.filter(Boolean).length===1 ? codes[actions.indexOf(true)] : null;
     }
@@ -8375,8 +8379,17 @@ window.RVU_REFERENCE = [
     const feats = extractFeatures(parsed);
     const groups = studyParts(parsed);
     const canceled = /\b(?:before (?:the )?(?:procedure|exam|study) (?:began|started)|(?:procedure|exam|study) (?:was )?(?:cancelled|canceled|not performed)|no (?:images|samples|specimens) (?:were )?(?:obtained|acquired))\b/i.test(feats.serviceEvidence);
+    const canceledModalities=new Set();
+    for(const part of parsed.serviceParts.filter(p=>p.name==="technique" || p.name==="exam" || p.name==="body")){
+      for(const span of scan(part.body,0,MODALITY)){
+        if(/^(?:\s+(?:exam|study|acquisition))?\s+(?:was\s+)?(?:cancelled|canceled|not performed)\b/i.test(part.body.slice(span.end))){
+          canceledModalities.add(span.label);
+        }
+      }
+    }
+    const localizedCancellation=groups.length>1 && canceledModalities.size>0;
     let cand = [];
-    if(canceled){
+    if(canceled && !localizedCancellation){
       feats.reviewReasons.push("Confirm the canceled or unperformed service before assigning a code.");
     } else if(groups.length>1){
       const candidates=[];
@@ -8389,6 +8402,10 @@ window.RVU_REFERENCE = [
           (!nextHeader || p.start<nextHeader.start)) : [];
         const localParsed={...parsed,serviceParts:[part,...technique]};
         const local=extractFeatures(localParsed);
+        if(local.modality.some(span=>canceledModalities.has(span.label))){
+          feats.reviewReasons.push("A named acquisition was canceled. Confirm the remaining services before posting.");
+          continue;
+        }
         // "CT head and CT chest without contrast" shares its trailing protocol.
         if(!local.contrast.length && i+1<groups.length && /\band\s*$/i.test(part.body)){
           const next=extractFeatures({...parsed,serviceParts:[groups[i+1]]});
@@ -8525,10 +8542,11 @@ window.RVU_REFERENCE = [
       return;
     }
     empty.style.display = "none"; sum.style.display = "";
-    document.getElementById("coding-total").textContent = "$"+result.reimbursement.total.toFixed(2);
+    const pending = result.review_reasons.length>0 || !result.lines.some(ln=>!ln.blocked_by_ncci);
+    document.getElementById("coding-total").textContent = pending ? "Pending review" : "$"+result.reimbursement.total.toFixed(2);
     const d = result.reimbursement.delta;
     const dEl = document.getElementById("coding-delta");
-    dEl.textContent = (d>=0?"+":"-") + "$" + Math.abs(d).toFixed(2);
+    dEl.textContent = pending ? "—" : (d>=0?"+":"-") + "$" + Math.abs(d).toFixed(2);
     dEl.style.color = d>=0 ? "#22a06b" : "var(--red-t)";
 
     const allowanceByCode = new Map(result.reimbursement.per.map(p=>[p.code,p.allowance]));

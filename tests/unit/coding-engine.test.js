@@ -155,3 +155,11 @@ test("separate exam headings retain their own performed protocol and uncertainty
   assert.ok(score("EXAM: Liver biopsy.\nTECHNIQUE: Procedure was aborted after needle placement.").review_reasons.length);
   assert.deepEqual(activeCodes("EXAM: CT head without IV contrast and MRI knee without IV contrast.\nTECHNIQUE: A separate liver biopsy was performed.").sort(),["47000","70450","73721"]);
 });
+
+test("guidance and access steps do not become separate diagnostic or filter services",()=>{
+  assert.deepEqual(activeCodes("PROCEDURE: Ultrasound-guided abdominal paracentesis."),["49083"]);
+  assert.deepEqual(activeCodes("PROCEDURE: Ultrasound-guided renal nephrostomy catheter placement."),["50432"]);
+  assert.deepEqual(activeCodes("PROCEDURE: Diagnostic ultrasound abdomen. Ultrasound-guided abdominal paracentesis.").sort(),["49083","76700"]);
+  assert.deepEqual(activeCodes("PROCEDURE: IVC filter removal. A sheath was placed and the filter retrieved intact."),["37193"]);
+  assert.deepEqual(activeCodes("EXAM: CT head without contrast; MRI brain with contrast.\nTECHNIQUE: The MRI was canceled before the procedure began."),["70450"]);
+});

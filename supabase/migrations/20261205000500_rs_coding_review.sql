@@ -25,8 +25,8 @@ language sql stable security invoker set search_path = pg_catalog as $$
   select r.report_uid, r.exam, r.report_text, r.wrvu, r.cpt_codes, r.score_version, r.score_state
   from public.rs_reports r
   where r.practice_id = p_practice
-    and public.radscheduler_same_practice_member(p_practice)
-    and (not p_review or public.radscheduler_admin_same_practice(p_practice))
+    and (public.radscheduler_same_practice_member(p_practice) or public.radscheduler_admin_aal2())
+    and (not p_review or public.radscheduler_admin_same_practice(p_practice) or public.radscheduler_admin_aal2())
     and (p_after is null or r.report_uid > p_after)
     and case when p_review then
       (r.wrvu is not null and r.score_version is distinct from 1) or r.score_state = 'review'
@@ -44,9 +44,9 @@ returns boolean language plpgsql security definer set search_path = pg_catalog a
 declare
   affected integer;
 begin
-  if not coalesce(public.radscheduler_non_admin_same_practice(p_practice), false)
-     or p_reviewed is null
-     or (p_reviewed and not coalesce(public.radscheduler_admin_same_practice(p_practice), false)) then
+  if p_reviewed is null or (not coalesce(public.radscheduler_admin_aal2(), false) and
+    (not coalesce(public.radscheduler_non_admin_same_practice(p_practice), false)
+     or (p_reviewed and not coalesce(public.radscheduler_admin_same_practice(p_practice), false)))) then
     raise exception 'Coding write unavailable' using errcode='42501';
   end if;
   if p_version is distinct from 1 or p_codes is null or jsonb_typeof(p_codes) <> 'array'

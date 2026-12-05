@@ -25,6 +25,9 @@ select is((select wrvu from rs_reports where practice_id='coding-a' and report_u
 select ok(rs_store_report_score('coding-a','c','synthetic legacy',2,'[]',null,1,1,'[{"code":"example"}]',true),'reviewer applies one confirmed score');
 select is((select count(*) from rs_coding_page('coding-a',true,null,100)),1::bigint,'accepted score clears historical queue');
 select throws_ok($$select rs_store_report_score('coding-b','z','synthetic elsewhere',null,'[]',null,1,1,'[{"code":"example"}]',false)$$,'42501','Coding write unavailable','another tenant remains protected');
+set local "request.jwt.claims"='{"role":"authenticated","aal":"aal2","app_metadata":{"role":"superuser","practiceId":"coding-a"}}';
+select is((select report_uid from rs_coding_page('coding-b',false,null,100)),'z','MFA superuser keeps the selected practice scope');
+select ok(rs_store_report_score('coding-b','z','synthetic elsewhere',null,'[]',null,1,null,'[]',false),'MFA superuser may process the selected practice');
 reset role;
 update public.rs_reports set report_text='corrected synthetic report' where practice_id='coding-a' and report_uid='a';
 select ok((select wrvu is null and score_version is null and score_state is null from rs_reports where practice_id='coding-a' and report_uid='a'),'corrected text resets the score and queue version');
