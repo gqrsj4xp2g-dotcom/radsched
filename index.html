@@ -10387,18 +10387,24 @@ async function _resetDRAutoAssign(){
   if(typeof _snapshotBeforeBulk === 'function'){
     try{ await _snapshotBeforeBulk('reset-dr-auto'); }catch(_){}
   }
+  const shown=new Set(autoShifts.map(s=>s.id));
+  const current=S.drShifts.filter(s=>shown.has(s.id)&&(s.notes==='Auto'||s.notes==='Auto-home'));
+  if(!_canEditScheduleRows(current)) return;
+  const ids=new Set(current.map(s=>s.id));
   S.aaPreview = [];
-  S.drShifts = S.drShifts.filter(s => s.notes !== 'Auto' && s.notes !== 'Auto-home');
-  if(typeof _audit === 'function') _audit('drShift.resetAuto', { removed: autoShifts.length });
+  S.drShifts = S.drShifts.filter(s => !ids.has(s.id));
+  if(typeof _audit === 'function') _audit('drShift.resetAuto', { removed: ids.size });
   triggerSave();
   _afterMutation();
-  if(typeof _toast==='function') _toast(`✓ Removed ${autoShifts.length} auto-assigned shift${autoShifts.length===1?'':'s'}.`, 'ok');
+  if(typeof _toast==='function') _toast(`✓ Removed ${ids.size} auto-assigned shift${ids.size===1?'':'s'}.`, 'ok');
 }
 
 async function clearWkCalls(mode){
   if(!_adminOnly('clear weekend calls')) return;
   const ym = document.getElementById('wk-date')?.value?.slice(0,7)||'';
-  let targets = mode==='month'&&ym ? S.weekendCalls.filter(w=>(w.satDate||'').startsWith(ym)) : S.weekendCalls;
+  if(mode==='month'&&!ym){ _toast('Select a month first.','warn'); return; }
+  const inScope=w=>mode!=='month'||(w.satDate||w.date||'').startsWith(ym);
+  let targets=S.weekendCalls.filter(inScope);
   if(!targets.length){ if(typeof _toast==='function') _toast('No weekend calls to clear.', 'info'); return; }
   const scopeLabel = mode==='month' ? `for ${escHtml(ym)}` : '(all months)';
   const ok = (typeof _rsConfirm === 'function')
@@ -10410,6 +10416,9 @@ async function clearWkCalls(mode){
       })
     : confirm(`Delete ${targets.length} weekend call(s)? This cannot be undone.`);
   if(!ok) return;
+  const shown=new Set(targets.map(w=>w.id));
+  targets=S.weekendCalls.filter(w=>shown.has(w.id)&&inScope(w));
+  if(!_canEditScheduleRows(targets,true)) return;
   const ids=new Set(targets.map(w=>w.id));
   S.weekendCalls=S.weekendCalls.filter(w=>!ids.has(w.id));
   triggerSave(); renderWkBuilder();
@@ -10447,6 +10456,11 @@ async function clearIRCalls(mode){
       })
     : confirm(`Delete ${targets.length} IR call(s)? ${keptNote} This cannot be undone.`);
   if(!ok) return;
+  const shown=new Set(targets.map(c=>c.id));
+  targets=S.irCalls.filter(c=>shown.has(c.id)&&(mode!=='month'||c.date.startsWith(ym)));
+  const nowBacked=_holBackedCallIds(targets);
+  targets=targets.filter(c=>!nowBacked.has(c.id));
+  if(!_canEditScheduleRows(targets)) return;
   const ids=new Set(targets.map(c=>c.id));
   // Audit trail (rs-v140): on 2026-11-30 "Reset All" removed every IR call and left no trace.
   if(typeof _audit==='function') _audit('irCall.clear',{count:ids.size, scope:mode==='month'?`month ${ym}`:'all months',
@@ -21451,6 +21465,7 @@ function clearDRShifts(mode){
   }
   if(!targets.length){alert('No shifts match the current filters.');return;}
   if(!confirm(`Delete ${targets.length} ${desc}? This cannot be undone.`))return;
+  if(!_canEditScheduleRows(targets)) return;
   const ids=new Set(targets.map(s=>s.id));
   if(typeof _audit==='function') _audit('drShift.clear',{count:ids.size, scope:desc});   // rs-v140: a bulk clear leaves a trace
   S.drShifts=S.drShifts.filter(s=>!ids.has(s.id));
@@ -21483,6 +21498,7 @@ function clearIRShifts(mode){
   }
   if(!targets.length){alert('No IR shifts match the current filters.');return;}
   if(!confirm(`Delete ${targets.length} ${desc}? This cannot be undone.`))return;
+  if(!_canEditScheduleRows(targets)) return;
   const ids=new Set(targets.map(s=>s.id));
   if(typeof _audit==='function') _audit('irShift.clear',{count:ids.size, scope:desc});   // rs-v140: a bulk clear leaves a trace
   S.irShifts=S.irShifts.filter(s=>!ids.has(s.id));
@@ -21580,7 +21596,7 @@ function bulkAssignMultiWeek(shift){
   if(!p){_toast('Select a physician.', 'err');return;}
   const dates=_dateRangeFiltered(start,end,`.drb-${shift}-dow`);
   if(!dates.length){alert('No days match the selected day-of-week filters in that date range.');return;}
-  if(!_confirmBeforeStart(p,dates)) return;
+  if(!_canEditScheduleRows(dates) || !_confirmBeforeStart(p,dates)) return;
 
   // Collect rule violations across the whole date range so admins see the
   // full picture before committing. Without this the bulk path was a silent
@@ -21838,12 +21854,14 @@ function _pgApplyGroup(gid){
   const shiftKey = g.shift === '1st' ? 's1' : g.shift === '2nd' ? 's2' : g.shift === '3rd' ? 's3' : '';
   const violationCounts = {};
   let _violationDates = 0;
+  const dates=[];
   for(const pick of g.picks){
     const p = (S.physicians||[]).find(x => x.id === pick.physId);
-    if(!p) continue;
     for(let d = 0; d < 7; d++){
       const date = addDays(pick.weekStart, d);
       if(!dowSet.has(parseDateLocal(date).getDay())) continue;
+      dates.push(date);
+      if(!p) continue;
       const ctx = {physId: p.id, date, site: g.site, shift: g.shift, sub: g.sub||'',
                    kind:'dr-shift', shiftKey, ym: date.slice(0,7)};
       const v = _gatherManualRuleViolations(p, ctx);
@@ -21853,6 +21871,7 @@ function _pgApplyGroup(gid){
       }
     }
   }
+  if(!_canEditScheduleRows(dates)) return;
   if(_violationDates){
     const summary = Object.entries(violationCounts).sort((a,b)=>b[1]-a[1]).slice(0,6)
       .map(([v,n]) => `  • ${v} (${n}×)`).join('\n');
@@ -27224,6 +27243,7 @@ function applyIRShiftAA(){
   var periodLbl=_periodLabel(period,_periodToMonths(period,yr,monthYM));
   var n=_irsaPreview.length;
   if(!confirm('Add '+n+' IR shift(s) for '+periodLbl+'?\n\nExisting shifts are kept — nothing is removed. To rebuild the period from scratch, use Clear Period first, then Preview again.'))return;
+  if(!_canEditScheduleRows(_irsaPreview)) return;
   if(typeof _audit === 'function') _audit('irShift.applyAutoAssign', {count:n, period:periodLbl, solver:(S.cfg||{}).useSolver||'greedy'});
   if(!Array.isArray(S.irShifts))S.irShifts=[];
   _irsaPreview.forEach(function(a){S.irShifts.push({id:S.nextId++,physId:a.physId,date:a.date,shift:'1st',site:a.site,sub:a.sub||'',notes:a.notes||'',irGroup:a.irGroup,slotLabel:a.slotLabel||''});});
@@ -27273,6 +27293,7 @@ function clearIRShiftsPeriod(){
     return;
   }
   if(!confirm('Clear '+nGo+' non-Home IR shift(s) dated '+first+' to '+last+' ('+periodLbl+', '+who+')?\n\nShifts outside these dates, Home shifts and other groups are not touched.'))return;
+  if(!_canEditScheduleRows((S.irShifts||[]).filter(goes))) return;
   if(typeof _audit === 'function') _audit('irShift.clearPeriod', {count:nGo, from:first, to:last, period:periodLbl, group:grp});
   S.irShifts=(S.irShifts||[]).filter(function(s){return !goes(s);});
   // A preview made before the clear no longer matches the schedule.
@@ -44719,11 +44740,17 @@ function _wkndPlanRange(fromIso, toIso){
   for(let d=parseDateLocal(fromIso); fmtDate(d)<=toIso; d.setDate(d.getDate()+1)){
     if(d.getDay()===6) sats.push(fmtDate(d));
   }
-  const drs=(S.physicians||[]).filter(p=>p.drFte>0);
+  const drs=(S.physicians||[]).filter(p=>p.drFte>0&&p.role!=='IR');
   // _daysBetween is DST-safe; raw ms/86400000 measures the Mar/Nov DST weeks
   // as 6.96/7.04 days and lets back-to-back weekends slip through ===7.
   const adjacentInPlan=(pid,sat)=>plan.some(a=>a.physId===pid&&_daysBetween(a.satDate,sat)===7);
   const awayOf={};   // each physician's vacation set, built once per plan (S does not change while it runs)
+  const booked=new Map();
+  const bookedWeekend=(pid,sat,sun)=>{
+    const key=pid+'|'+sat;
+    if(!booked.has(key)) booked.set(key,!!(_physBookingsOnDate(pid,sat).length||_physBookingsOnDate(pid,sun).length));
+    return booked.get(key);
+  };
   const haveCount=(sat,sub,wshift)=>
     S.weekendCalls.filter(w=>(w.satDate||w.date)===sat&&(w.sub||'')===sub&&((w.wshift||'day')===wshift)).length
     +plan.filter(a=>a.satDate===sat&&(a.sub||'')===sub&&a.wshift===wshift).length;
@@ -44736,15 +44763,14 @@ function _wkndPlanRange(fromIso, toIso){
       const vd=awayOf[p.id]||(awayOf[p.id]=_awayDays(p.id));   // vacation, or not started yet
       if(vd.has(sat)||vd.has(sunDate))return false;
       if(plan.some(a=>a.satDate===sat&&a.physId===p.id))return false;
-      if(S.weekendCalls.some(w=>(w.satDate||w.date)===sat&&w.physId===p.id))return false;
+      if(bookedWeekend(p.id,sat,sunDate))return false;
       if(typeof _hasAdjacentWeekend==='function'&&_hasAdjacentWeekend(p.id,sat))return false;
       if(adjacentInPlan(p.id,sat))return false;
       if(_wkndIsSummer(sat)&&_wkndSummerCount(p.id,yr,plan.map(a=>({type:'wk',...a})))>=_wkndSummerCapFor(p,yr))return false;
       const yc=_wkndYearCap(p,yr);
       if(yc!=null&&_wkndYearCount(p.id,yr,plan.map(a=>({type:'wk',...a})))>=yc)return false;
       const ctx={physId:p.id,date:sat,site:'',shift:'wknd',sub,kind:'dr-weekend'};   // weekend call is remote — no site
-      if(typeof natLangRulesOk==='function'&&!natLangRulesOk(ctx))return false;
-      if(typeof tbRulesOk==='function'&&!tbRulesOk(p,ctx))return false;
+      if(!_drAutoRulesOk(p,ctx))return false;
       return true;
     }).sort((a,b)=>{
       // Fairness: fewest weekends this year first (ratio to cap when set),
@@ -44866,6 +44892,16 @@ function applyWkAA(){
   if(!_adminOnly('auto-assign weekend call')) return;
   if(!_wkAAPlan||!(_wkAAPlan.plan.length||_wkAAPlan.gaps.length)){ _toast('Run Preview first.','warn'); return; }
   const {plan,gaps,label}=_wkAAPlan;
+  if(!_canEditScheduleRows([...plan,...gaps],true)) return;
+  const range=_wkaaRange();
+  const fresh=_wkndPlanRange(range.from,range.to);
+  if(label!==range.label || JSON.stringify({plan,gaps})!==JSON.stringify(fresh)){
+    _wkAAPlan=null;
+    const btn=document.getElementById('wkaa-apply-btn'); if(btn) btn.style.display='none';
+    const msg='Weekend assignments or open slots changed. Run Preview again.';
+    const host=document.getElementById('wkaa-box'); if(host) host.textContent=msg;
+    _toast(msg,'warn'); return;
+  }
   plan.forEach(a=>{
     S.weekendCalls.push({id:S.nextId++,physId:a.physId,satDate:a.satDate,sunDate:a.sunDate,sub:a.sub,site:a.site,ctype:'Primary',wshift:a.wshift,notes:'Auto'});
   });
@@ -44919,16 +44955,20 @@ async function clearWkAA(){
     : confirm(`Delete ${targets.length} auto-assigned weekend shifts + ${osTargets.length} open shifts for ${r.label}?`);
   if(!ok) return;
   if(typeof _snapshotBeforeBulk==='function'){ try{ await _snapshotBeforeBulk('clear-wk-auto'); }catch(_){} }
-  const tset=new Set(targets.map(w=>w.id)), oset=new Set(osTargets.map(o=>o.id));
+  const shownCalls=new Set(targets.map(w=>w.id)), shownOpen=new Set(osTargets.map(o=>o.id));
+  const calls=S.weekendCalls.filter(w=>shownCalls.has(w.id)&&w.notes==='Auto'&&inR(w.satDate||w.date));
+  const open=S.openShifts.filter(o=>shownOpen.has(o.id)&&o.shiftType==='Weekend Call'&&!o.claimedBy&&!(o.claims||[]).length&&inR(o.date));
+  if(!_canEditScheduleRows([...calls,...open],true)) return;
+  const tset=new Set(calls.map(w=>w.id)), oset=new Set(open.map(o=>o.id));
   S.weekendCalls=S.weekendCalls.filter(w=>!tset.has(w.id));
   S.openShifts=S.openShifts.filter(o=>!oset.has(o.id));
   _wkAAPlan=null;
   const btn=document.getElementById('wkaa-apply-btn'); if(btn) btn.style.display='none';
   const host=document.getElementById('wkaa-box'); if(host) host.innerHTML='<p class="txt3">Cleared. Configure and click Preview.</p>';
-  if(typeof _audit==='function') _audit('weekendCall.clearAuto',{period:r.label,removed:targets.length,openRemoved:osTargets.length});
+  if(typeof _audit==='function') _audit('weekendCall.clearAuto',{period:r.label,removed:tset.size,openRemoved:oset.size});
   triggerSave();
   if(typeof _afterMutation==='function') _afterMutation();
-  if(typeof _toast==='function') _toast(`✓ Cleared ${targets.length} auto weekend shift${targets.length===1?'':'s'} (${r.label}).`,'ok');
+  if(typeof _toast==='function') _toast(`✓ Cleared ${tset.size} auto weekend shift${tset.size===1?'':'s'} (${r.label}).`,'ok');
 }
 // ── Excel downloads for the schedule views ───────────────────────────────
 // CSV with a UTF-8 BOM — opens directly in Excel with correct characters.
@@ -48980,6 +49020,7 @@ function applyIRAA(){
     if(typeof _toast==='function') _toast('The IR schedule or its limits changed since this preview \u2014 run Preview again.','warn');
     return;
   }
+  if(!_canEditScheduleRows(S.iraPreview)) return;
   const toApply=[...S.iraPreview];
   S.iraPreview=[];
   let procShiftsAdded=0;
@@ -50917,6 +50958,12 @@ async function applyIRRebalance(){
     const byId=new Map((S.irShifts||[]).map(s=>[s.id,s]));
     // A group planned from slot config (no shifts at preview time) that has shifts now: skip its adds.
     const nowHas=new Set((S.irShifts||[]).filter(s=>inPeriod(s.date)&&s.shift!=='Home').map(s=>s.irGroup));
+    const changed=_irrPlan.shifts.filter(a=>{
+      if(a.synthetic) return eff(a)&&!nowHas.has(a.irGroup);
+      const o=byId.get(a.origId);
+      return o&&o.date===a.date&&o.physId===a.origPhysId&&o.physId!==eff(a);
+    });
+    if(!_canEditScheduleRows(changed)) return;
     let appliedSwaps=0,revertedSwaps=0,added=0;
     _irrPlan.shifts.forEach(a=>{
       const physId=eff(a);
@@ -50956,8 +51003,12 @@ async function applyIRRebalance(){
     });
     // Home shifts the plan converts to procedure shifts go
     const displacedIds=new Set(_irrPlan.displacedHomes||[]);
-    S.irShifts=S.irShifts.filter(s=>!(displacedIds.has(s.id)&&s.shift==='Home'&&inPeriod(s.date)&&groups.includes(s.irGroup)));
+    const removeHome=s=>displacedIds.has(s.id)&&s.shift==='Home'&&inPeriod(s.date)&&groups.includes(s.irGroup);
     const m=_irrDayFillMatch(entries,inPeriod,groups);
+    const changed=m.reuse.filter(([a,o])=>o.physId!==a.physId).map(([,o])=>o);
+    const removed=S.irShifts.filter(s=>removeHome(s)||m.drop.has(s.id));
+    if(!_canEditScheduleRows([...changed,...removed,...m.add])) return;
+    S.irShifts=S.irShifts.filter(s=>!removeHome(s));
     let reassigned=0;
     m.reuse.forEach(([a,o])=>{ if(o.physId!==a.physId){ o.physId=a.physId; o.notes=a.notes||''; o.irGroup=a.irGroup; reassigned++; } });
     m.add.forEach(a=>S.irShifts.push({id:S.nextId++,physId:a.physId,date:a.date,shift:'1st',
@@ -51033,7 +51084,9 @@ async function applyIRRebalance(){
   // rs-v128: only the calls the plan re-creates are removed. A call on a date
   // the plan has no entry for (a day that is not a regular slot, e.g. a manual
   // call on a holiday-blackout date) is not the plan's to delete.
-  const _planKeys=new Set([...(_irrPlan.daily||[]),...(_irrPlan.weekend||[])].map(a=>`${a.irGroup}|${a.callType}|${a.date}`));
+  const toAdd=[...(_irrPlan.daily||[]),...(_irrPlan.weekend||[])];
+  if(!_canEditScheduleRows(toAdd)) return;
+  const _planKeys=new Set(toAdd.map(a=>`${a.irGroup}|${a.callType}|${a.date}`));
   S.irCalls=S.irCalls.filter(c=>{
     if(!inPeriod(c.date)) return true;
     if(!groups.includes(c.irGroup)) return true;
@@ -51045,7 +51098,6 @@ async function applyIRRebalance(){
 
   // Insert plan entries — for swaps, respect checkbox state; unchecked reverts to original
   let appliedSwaps=0, revertedSwaps=0;
-  const toAdd=[...(_irrPlan.daily||[]),...(_irrPlan.weekend||[])];
   let procShiftsAdded=0;
   const _procSkipped=[];
   toAdd.forEach(a=>{
@@ -57159,9 +57211,22 @@ function isMonthLocked(dateOrYm){
   return S.lockedMonths.includes(ym);
 }
 
-// Generic guard for inline mutation handlers. Use as:
-//   if(!_canEditDate(s.date)) return;
-// Returns true (proceed) or false (blocked + toast surfaced).
+// Check all dates a bulk operation would change before its first write. A call can
+// span a month boundary: a DR weekend covers Sat–Sun and an IR weekend Fri–Mon.
+function _canEditScheduleRows(rows, drWeekend){
+  if(!(S.lockedMonths||[]).length) return true;
+  for(const row of rows){
+    if(!row) continue;
+    const date=typeof row==='string'?row:(row.satDate||row.date);
+    if(!date) continue;
+    if(!_canEditDate(date)) return false;
+    if(row.callType==='weekend' && !_canEditDate(addDays(date,3))) return false;
+    if((drWeekend||row.satDate) && !_canEditDate(row.sunDate||addDays(date,1))) return false;
+  }
+  return true;
+}
+
+// One locked date blocks the mutation and names the month to the user.
 function _canEditDate(dateOrYm){
   if(!isMonthLocked(dateOrYm)) return true;
   if(typeof _toast === 'function')
