@@ -13,8 +13,7 @@ function _drAutoRulesOk(p, ctx){
   return natLangRulesOk(ctx) && tbRulesOk(p, ctx) && callDayRulesOk(p, ctx);
 }
 
-function previewAA(){
-  if(!_adminOnly('preview auto-assign')) return;
+function _drAutoPlan(){
   const ym=document.getElementById('aa-mo').value||_todayLocalYM();
   const typ=document.getElementById('aa-type').value;
   // Build period: 'month' (default), 'semi-1', or 'semi-2'. The half-month
@@ -230,16 +229,14 @@ function previewAA(){
         cnt[p.id].home++;
         homeCount++;
       }
-      let posted=S.openShifts.filter(o=>!o.claimedBy && o.date===c.date && o.site===homeSite && o.shiftType==='Home Shift').length;
       for(let i=homeCount;i<homeNeed;i++){
         gaps.push(`${c.date} ${homeSite} Home`);
-        if(posted>0){ posted--; continue; }
-        S.openShifts.push({id:S.nextId++,date:c.date,shiftType:'Home Shift',sub:'',site:homeSite,group:'DR',claimedBy:null,notes:''});
+        gapPosts.push({kind:'home',date:c.date,site:homeSite,shiftType:'Home Shift',sub:''});
       }
     });
   }
+  const excluded = [];
   if(typ==='weekend'||typ==='both'){
-    const excludedWeekends = []; // {satDate, matchedDate, reason} for diagnostic output
     cells.filter(c=>c.day&&c.dow===6).forEach(c=>{
       // HOLIDAY WEEKENDS are excluded from the auto-builder up front: if
       // EITHER Saturday or Sunday is a defined holiday, holiday call covers
@@ -254,7 +251,7 @@ function previewAA(){
       const sunIsHoliday = isHolidayBlackout(sunDate);
       if(satIsHoliday || sunIsHoliday){
         const reason = _holidayReasonFor(satIsHoliday ? c.date : sunDate);
-        excludedWeekends.push({satDate: c.date, matchedDate: satIsHoliday ? c.date : sunDate, reason, allHoliday: satIsHoliday && sunIsHoliday});
+        excluded.push({satDate: c.date, matchedDate: satIsHoliday ? c.date : sunDate, reason, allHoliday: satIsHoliday && sunIsHoliday});
         return;
       }
       // 2026-07 redesign: each needed slot is TWO shifts (day + swing);
@@ -321,14 +318,18 @@ function previewAA(){
         });
       });
     });
-    // Stash excluded weekends in a module-level var so the UI render can show them
-    S._lastAAExcludedHolidayWknds = excludedWeekends;
   }
-  // rs-v144: the stash is not a change to the practice — it used to mark it changed (a save, an undo step).
-  { const _r0=_isRestoring; _isRestoring=true; try{ S.aaPreview=preview; } finally { _isRestoring=_r0; } }
-  // What Apply will post for the gaps (nothing is posted now), and how many are on the market already.
-  const _toPost=(typeof _aaOpenShiftsToPost==='function')?_aaOpenShiftsToPost(gapPosts):[];
-  if(typeof _aaSetGapPlan==='function') _aaSetGapPlan(preview,gapPosts);
+  return {ym,typ,drs,effTarget,preview,gaps,gapPosts,excluded};
+}
+
+function previewAA(){
+  if(!_adminOnly('preview auto-assign')) return;
+  const {ym,typ,drs,effTarget,preview,gaps,gapPosts,excluded}=_drAutoPlan();
+  // Previews are ephemeral: replacing the list opens no undo step or remote save.
+  const restoring=_isRestoring; _isRestoring=true;
+  try{ S.aaPreview=preview; } finally { _isRestoring=restoring; }
+  const _toPost=_aaOpenShiftsToPost(gapPosts);
+  _aaSetGapPlan(S.aaPreview,gapPosts);
   const hospPrev=preview.filter(a=>a.type==='wd');
   const homePrev=preview.filter(a=>a.type==='home');
   const wkPrev=preview.filter(a=>a.type==='wk');
@@ -337,7 +338,6 @@ function previewAA(){
 
   // Holiday-excluded weekends panel — weekends where BOTH Sat and Sun are defined
   // holidays (no regular weekend call needed; holiday call handles both days).
-  const excluded = S._lastAAExcludedHolidayWknds || [];
   if(excluded.length){
     html += `<div class="note ni" style="margin-bottom:10px;font-size:11px">
       <strong>🏖 ${excluded.length} holiday weekend${excluded.length>1?'s':''} skipped (Sat or Sun is a holiday)</strong> — holiday call covers ${excluded.length>1?'them':'it'}, not regular weekend call:
@@ -409,39 +409,45 @@ function previewAA(){
   }
   document.getElementById('aa-box').innerHTML=html;
   document.getElementById('aa-apply').style.display=(preview.length||_toPost.length)?'inline-block':'none';
-}function applyAA(){
-  if(!_adminOnly('apply auto-assign'))return;
-  // rs-v144: the gaps of the preview being applied are posted here (a preview no longer posts them). Only
-  // the gaps of THIS preview: a preview that was reset or replaced since posts nothing.
-  const _gapPosts=(typeof _aaTakeGapPlan==='function')?_aaTakeGapPlan(S.aaPreview):[];
-  if(!S.aaPreview.length&&!_gapPosts.length){ if(typeof _toast==='function') _toast('Run Preview first to see what will be assigned.','info'); return; }
-  const toApply=[...S.aaPreview];
-  S.aaPreview=[];
-  let applied=0;
-  toApply.forEach(a=>{
-    const p=_physById(a.physId);
-    const weekend=a.type==='wk';
-    const date=a.date||a.satDate;
-    const dates=weekend ? [date,a.sunDate||addDays(date,1)] : [date];
-    const ctx={physId:a.physId,date,site:a.site||'',shift:weekend?'wknd':a.shift,sub:a.sub||'',kind:weekend?'dr-weekend':'dr-shift'};
-    if(!p || !_drAutoDatesFree(p.id,dates) || !_drAutoRulesOk(p,ctx))return;
-    const ym=date.slice(0,7);
-    if(!weekend && drCnt(p.id,ym)>=drEffectiveTarget(p,ym))return;
-    applied++;
-    if(weekend)
+}
+
+function applyAA(){
+  if(!_adminOnly('apply auto-assign')) return;
+  const assignments=S.aaPreview;
+  const gaps=_aaTakeGapPlan(assignments);
+  if(!assignments.length&&!gaps.length){
+    if(typeof _toast==='function') _toast('Run Preview first to see what will be assigned.','info');
+    return;
+  }
+  // Check each weekend's Sunday too. A Saturday can fall in the previous month.
+  const locked=[...assignments,...gaps].flatMap(row=>{
+    const date=row.satDate||row.date;
+    return row.type==='wk'||row.kind==='wk' ? [date,row.sunDate||addDays(date,1)] : [date];
+  }).find(isMonthLocked);
+  const box=document.getElementById('aa-box');
+  // Freshly compute the same deterministic plan, including slot capacity, physician
+  // eligibility, site/specialty rules and any gaps that may have been filled since.
+  const fresh=locked?null:_drAutoPlan();
+  const restoring=_isRestoring; _isRestoring=true;
+  try{ S.aaPreview=[]; } finally { _isRestoring=restoring; }
+  document.getElementById('aa-apply').style.display='none';
+  if(locked){
+    _canEditDate(locked);
+    box.innerHTML=`<div class="note nw">Nothing was applied. ${escHtml(locked.slice(0,7))} is locked.</div>`;
+    return;
+  }
+  if(JSON.stringify(fresh.preview)!==JSON.stringify(assignments)||JSON.stringify(fresh.gapPosts)!==JSON.stringify(gaps)){
+    box.innerHTML=`<div class="note nw">0 shifts applied. ${assignments.length} skipped because the schedule, eligibility, or requested slots changed. Run Preview again.</div>`;
+    return;
+  }
+  for(const a of assignments){
+    if(a.type==='wk')
       S.weekendCalls.push({id:S.nextId++,physId:a.physId,satDate:a.satDate||a.date,sunDate:a.sunDate||addDays(a.satDate||a.date,1),sub:a.sub,site:a.site,ctype:'Primary',wshift:a.wshift||'day',notes:'Auto'});
     else
       S.drShifts.push({id:S.nextId++,physId:a.physId,date:a.date,shift:a.shift,site:a.site,sub:a.sub,notes:a.notes||'Auto',autoHome:!!a.autoHome,slotLabel:a.slotLabel||''});
-  });
-  triggerSave();
-  // Same bug fix as applyIRShiftAA: push the full refresh fan-out
-  // so the calendar, dashboard, FTE monitor, fairness scoreboard,
-  // and unfilled-slots tab all reflect the new state on subsequent
-  // apply runs. Without this, the second-and-later applies looked
-  // like they did nothing on the calendar.
-  const _posted=(typeof _aaPostGaps==='function')?_aaPostGaps(_gapPosts):0;
-  if(typeof _afterMutation === 'function') _afterMutation();
-  const skipped=toApply.length-applied;
-  document.getElementById('aa-box').innerHTML=`<div class="note ${skipped?'nw':'ns'}">${applied} shifts applied.${_gapPosts.length?' '+_posted+' uncovered shifts posted to the Shift Market.':''}${skipped?' '+skipped+' skipped after eligibility changed. Run Preview again.':''}</div>`;
-  S.aaPreview=[];document.getElementById('aa-apply').style.display='none';
+  }
+  const posted=_aaPostGaps(gaps);
+  if(assignments.length&&!posted) triggerSave(); // _aaPostGaps saves both changes when it adds a posting
+  if(assignments.length||posted) _afterMutation();
+  box.innerHTML=`<div class="note ns">${assignments.length} shift${assignments.length===1?'':'s'} applied.${gaps.length?` ${gaps.length} gap${gaps.length===1?'':'s'} with nobody eligible: ${posted} open shift${posted===1?'':'s'} posted to the Shift Market${posted<gaps.length?` (${gaps.length-posted} already there)`:''}.`:''}</div>`;
 }

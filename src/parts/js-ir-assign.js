@@ -1101,6 +1101,7 @@ function applyIRAA(){
     if(typeof _toast==='function') _toast('The IR schedule or its limits changed since this preview \u2014 run Preview again.','warn');
     return;
   }
+  if(!_canEditScheduleRows(S.iraPreview)) return;
   const toApply=[...S.iraPreview];
   S.iraPreview=[];
   let procShiftsAdded=0;
