@@ -5956,49 +5956,10 @@ WHERE email = 'your-admin@example.com';</pre>
       <button class="br bsm" onclick="clearSupabaseConfig()">✕ Disconnect</button>
     </div>
     <div id="sb-msg" style="font-size:12px;min-height:18px"></div>
-    <details style="margin-top:10px">
-      <summary style="font-size:11px;font-weight:700;cursor:pointer;color:var(--txt2)">▶ First-time setup: create the database table</summary>
-      <div style="margin-top:8px;font-size:11px;color:var(--txt2)">
-        In your Supabase dashboard → <strong>SQL Editor</strong> → New query, paste and run:
-      </div>
-      <pre style="background:var(--bg2);border:1px solid var(--bdr);border-radius:var(--r);padding:10px 12px;font-size:11px;margin-top:6px;overflow-x:auto;white-space:pre">CREATE TABLE IF NOT EXISTS practices (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL DEFAULT 'Main',
-  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS radscheduler (
-  id TEXT PRIMARY KEY,
-  data TEXT NOT NULL
-);
-
-ALTER TABLE practices ENABLE ROW LEVEL SECURITY;
-ALTER TABLE radscheduler ENABLE ROW LEVEL SECURITY;
-
-DROP POLICY IF EXISTS practices_select_scoped ON practices;
-CREATE POLICY practices_select_scoped ON practices FOR SELECT TO authenticated
-  USING ((((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'role') IN ('admin','superuser'))
-    OR id = ((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'practiceId'));
-
-DROP POLICY IF EXISTS radscheduler_select_scoped ON radscheduler;
-CREATE POLICY radscheduler_select_scoped ON radscheduler FOR SELECT TO authenticated
-  USING ((((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'role') IN ('admin','superuser'))
-    OR id = ((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'practiceId'));
-
-DROP POLICY IF EXISTS radscheduler_insert_scoped ON radscheduler;
-CREATE POLICY radscheduler_insert_scoped ON radscheduler FOR INSERT TO authenticated
-  WITH CHECK ((((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'role') IN ('admin','superuser'))
-    OR id = ((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'practiceId'));
-
-DROP POLICY IF EXISTS radscheduler_update_scoped ON radscheduler;
-CREATE POLICY radscheduler_update_scoped ON radscheduler FOR UPDATE TO authenticated
-  USING ((((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'role') IN ('admin','superuser'))
-    OR id = ((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'practiceId'))
-  WITH CHECK ((((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'role') IN ('admin','superuser'))
-    OR id = ((select auth.jwt()) -&gt; 'app_metadata' -&gt;&gt; 'practiceId'));</pre>
-      <div style="margin-top:6px;font-size:11px;color:var(--txt3)">
-        Then paste your Project URL and anon key above and click Save &amp; Connect.
-      </div>
+    <details id="rs-schema-setup" style="margin-top:10px">
+      <summary style="font-size:11px;font-weight:700;cursor:pointer;color:var(--txt2)">Set up the database schema</summary>
+      <p>Use the deployment guide in <code>docs/DEPLOY.md</code> from the release you are installing. The database schema and access policies live in <code>supabase/migrations/</code>.</p>
+      <p>Run <code>bash tools/test-database.sh</code> against its disposable local database. Follow the guide to review and apply the approved migrations to the intended project, then enter the Project URL and anon key above and select Save &amp; Connect.</p>
     </details>
   </div>
 
@@ -12533,162 +12494,16 @@ function runSmokeTests(){
   return results;
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   PER-ENTITY MIGRATION (planning + SQL — NOT YET CUT OVER)
-   The current data model stores all practice state as a single JSON blob
-   in `radscheduler.data`. That works for solo-admin practices but is the
-   structural cause of:
-     • Concurrent-edit clobber: two admins editing different things both
-       PUT the whole blob; last writer wins.
-     • Large per-save payload (~1 MB+ on big rosters).
-     • No row-level RLS — every field of every entity is gated by the
-       same coarse practice-membership policy.
-
-   The path forward is one row per logical entity (physicians, drShifts,
-   etc.) so the database does the merging instead of the client.
-
-   Below is the migration SQL admins can review + apply in Supabase →
-   SQL Editor. After it runs:
-     1. Tables exist, RLS configured, but they're EMPTY.
-     2. The JS still reads/writes the legacy `radscheduler.data` blob.
-        The cutover is a separate dual-write/dual-read rollout in a
-        follow-up session — too risky to ship in one go.
-
-   When the cutover lands, the JS save path will:
-     a. Continue to write the JSON blob (fallback).
-     b. ALSO upsert each entity into its dedicated table.
-     c. Reads first try the per-entity tables; fall back to the blob if
-        the table is empty (safe rollback).
-   The dual-write window allows a clean rollback if the new path has bugs.
-═══════════════════════════════════════════════════════════════════════ */
-const _PER_ENTITY_MIGRATION_SQL = `
--- ──────────────────────────────────────────────────────────────────────
--- RadScheduler: per-entity table migration (review before applying)
--- Run in Supabase Dashboard → SQL Editor.
--- Idempotent: uses IF NOT EXISTS everywhere.
--- ──────────────────────────────────────────────────────────────────────
-
-CREATE TABLE IF NOT EXISTS rs_physicians (
-  id          INTEGER PRIMARY KEY,
-  practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  data        JSONB NOT NULL,
-  updated_at  TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS rs_physicians_practice_idx ON rs_physicians(practice_id);
-
-CREATE TABLE IF NOT EXISTS rs_dr_shifts (
-  id          INTEGER PRIMARY KEY,
-  practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  phys_id     INTEGER,
-  date        DATE NOT NULL,
-  shift       TEXT NOT NULL,
-  site        TEXT,
-  data        JSONB NOT NULL,
-  updated_at  TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS rs_dr_shifts_practice_date_idx ON rs_dr_shifts(practice_id, date);
-CREATE INDEX IF NOT EXISTS rs_dr_shifts_phys_idx ON rs_dr_shifts(phys_id);
-
-CREATE TABLE IF NOT EXISTS rs_ir_shifts (
-  id INTEGER PRIMARY KEY, practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  phys_id INTEGER, date DATE NOT NULL, shift TEXT, site TEXT, data JSONB NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS rs_ir_shifts_practice_date_idx ON rs_ir_shifts(practice_id, date);
-
-CREATE TABLE IF NOT EXISTS rs_ir_calls (
-  id INTEGER PRIMARY KEY, practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  phys_id INTEGER, date DATE NOT NULL, call_type TEXT, ir_group TEXT, data JSONB NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS rs_ir_calls_practice_date_idx ON rs_ir_calls(practice_id, date);
-
-CREATE TABLE IF NOT EXISTS rs_weekend_calls (
-  id INTEGER PRIMARY KEY, practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  phys_id INTEGER, sat_date DATE, sun_date DATE, data JSONB NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS rs_weekend_calls_practice_idx ON rs_weekend_calls(practice_id, sat_date);
-
-CREATE TABLE IF NOT EXISTS rs_vacations (
-  id INTEGER PRIMARY KEY, practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  phys_id INTEGER, start_date DATE, end_date DATE, data JSONB NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS rs_vacations_practice_idx ON rs_vacations(practice_id);
-
-CREATE TABLE IF NOT EXISTS rs_holidays (
-  id INTEGER PRIMARY KEY, practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  phys_id INTEGER, date DATE, ir_group TEXT, data JSONB NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT now()
-);
-
-CREATE TABLE IF NOT EXISTS rs_sites (
-  name TEXT, practice_id TEXT NOT NULL REFERENCES practices(id) ON DELETE CASCADE,
-  data JSONB NOT NULL, updated_at TIMESTAMPTZ DEFAULT now(),
-  PRIMARY KEY (practice_id, name)
-);
-
--- RLS: each row gated by practice_id matching the caller's app_metadata.practiceId.
--- Mirrors the existing policy on the legacy radscheduler row.
-
-ALTER TABLE rs_physicians     ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_dr_shifts      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_ir_shifts      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_ir_calls       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_weekend_calls  ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_vacations      ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_holidays       ENABLE ROW LEVEL SECURITY;
-ALTER TABLE rs_sites          ENABLE ROW LEVEL SECURITY;
-
-DO $$
-DECLARE t TEXT;
-BEGIN
-  FOR t IN SELECT unnest(ARRAY['rs_physicians','rs_dr_shifts','rs_ir_shifts','rs_ir_calls','rs_weekend_calls','rs_vacations','rs_holidays','rs_sites'])
-  LOOP
-    EXECUTE format('DROP POLICY IF EXISTS %I_practice_select ON %I', t, t);
-    EXECUTE format('DROP POLICY IF EXISTS %I_practice_insert ON %I', t, t);
-    EXECUTE format('DROP POLICY IF EXISTS %I_practice_update ON %I', t, t);
-    EXECUTE format('DROP POLICY IF EXISTS %I_practice_delete ON %I', t, t);
-    EXECUTE format(
-      'CREATE POLICY %I_practice_select ON %I FOR SELECT TO authenticated USING ('
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''role'') IN (''admin'',''superuser'')) OR '
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''practiceId'') = practice_id))',
-      t, t);
-    EXECUTE format(
-      'CREATE POLICY %I_practice_insert ON %I FOR INSERT TO authenticated WITH CHECK ('
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''role'') IN (''admin'',''superuser'')) OR '
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''practiceId'') = practice_id))',
-      t, t);
-    EXECUTE format(
-      'CREATE POLICY %I_practice_update ON %I FOR UPDATE TO authenticated USING ('
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''role'') IN (''admin'',''superuser'')) OR '
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''practiceId'') = practice_id)) WITH CHECK ('
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''role'') IN (''admin'',''superuser'')) OR '
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''practiceId'') = practice_id))',
-      t, t);
-    EXECUTE format(
-      'CREATE POLICY %I_practice_delete ON %I FOR DELETE TO authenticated USING ('
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''role'') IN (''admin'',''superuser'')) OR '
-      || '(((select auth.jwt()) -> ''app_metadata'' ->> ''practiceId'') = practice_id))',
-      t, t);
-  END LOOP;
-END$$;
-
--- ──────────────────────────────────────────────────────────────────────
--- After applying: the tables exist but are empty. The JS still uses the
--- legacy radscheduler row. Run the per-entity migration tool (separate
--- script in a follow-up release) to backfill from the existing JSON blob.
--- ──────────────────────────────────────────────────────────────────────
-`.trim();
-
-// View the migration SQL via console: showPerEntityMigrationSQL()
+// Keep the existing console entry point pointed at the same release instructions as Settings.
 function showPerEntityMigrationSQL(){
-  const win = window.open('', '_blank', 'width=900,height=700');
-  if(!win){ alert('Pop-up blocked. Run this in console instead: copy(_PER_ENTITY_MIGRATION_SQL)'); return; }
-  win.document.title = 'RadScheduler — per-entity migration SQL';
-  win.document.body.style.cssText = 'font-family:ui-monospace,monospace;font-size:12px;padding:18px;background:#0f172a;color:#e2e8f0;white-space:pre;overflow:auto';
-  win.document.body.textContent = _PER_ENTITY_MIGRATION_SQL;
+  const instructions = Array.from(document.querySelectorAll('#rs-schema-setup p'), p => p.textContent.trim()).join('\n\n');
+  const win = window.open('', '_blank', 'width=760,height=400');
+  if(win){
+    win.document.title = 'RadScheduler database setup';
+    win.document.body.style.whiteSpace = 'pre-wrap';
+    win.document.body.textContent = instructions;
+  }
+  return instructions;
 }
 
 // Server-managed practice schedule snapshots.

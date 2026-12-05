@@ -22,7 +22,7 @@ Open `index.html` from any modern browser, sign in, schedule.
 
 1. **Fork this repo** (or clone and re-host).
 2. **Create a Supabase project** at [supabase.com](https://supabase.com). From _Project Settings → API_, copy the **Project URL** and **anon public key**.
-3. **Run the SQL setup** in the Supabase SQL editor — see [docs/DEPLOY.md](docs/DEPLOY.md) for the exact statements (tables, RLS policies, edge functions).
+3. **Install the database schema and edge functions.** Test the release migrations and apply the approved set to your Supabase project. Follow the [deployment guide](docs/DEPLOY.md#install-the-database-schema).
 4. **Configure the clean shell.** Set the public project URL and anon key in the existing `_SUPABASE_URL` and `_SUPABASE_KEY` constants in the repository’s `index.html`. The app’s Save File download is a private practice backup.
 5. **Deploy the site.**
    - **GitHub Pages**: push to `main`, enable Pages on the repo.

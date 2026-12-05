@@ -58,3 +58,24 @@ test("404 recovery points back to the project and Vercel clean URLs target the p
   assert.ok(vercel.rewrites.some(rule => rule.destination === "/"));
   assert.equal(vercel.outputDirectory, "_site");
 });
+
+test("the Settings and console schema setup use the release migration workflow", () => {
+  const panel = index.match(/<details id="rs-schema-setup"[\s\S]*?<\/details>/)[0];
+  const steps = Array.from(panel.matchAll(/<p>([\s\S]*?)<\/p>/g), match => ({ textContent: match[1].replace(/<[^>]+>/g, "") }));
+  const instructions = steps.map(step => step.textContent).join("\n\n");
+  assert.match(instructions, /supabase\/migrations\//);
+  assert.match(instructions, /tools\/test-database\.sh/);
+  assert.doesNotMatch(panel, /CREATE\s+(?:TABLE|POLICY)/i);
+  assert.ok(!index.includes("_PER_ENTITY_MIGRATION_SQL"));
+
+  const helper = index.match(/function showPerEntityMigrationSQL\(\)\{[\s\S]*?\n\}/)[0];
+  const popup = { document: { body: { style: {} } } };
+  for (const windowResult of [null, popup]) {
+    const output = vm.runInNewContext(helper + "\nshowPerEntityMigrationSQL()", {
+      document: { querySelectorAll: () => steps },
+      window: { open: () => windowResult },
+    });
+    assert.equal(output, instructions);
+  }
+  assert.equal(popup.document.body.textContent, instructions);
+});
