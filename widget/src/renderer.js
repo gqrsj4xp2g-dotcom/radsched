@@ -152,7 +152,7 @@ function _applyPhysicianAccent(hexColor){
 //   2. Verifies the v2 HMAC signature with the private, server-side
 //      per-practice widget secret. Forgeable legacy v1 codes are rejected.
 //   3. Uses the SERVICE ROLE (server-side only) to fetch the row
-//   4. Returns the practice JSON wrapped as { data: {...} }
+//   4. Returns the paired physician's schedule and credit data wrapped as { data: {...} }
 //
 // No RLS changes needed; service role key never leaves the server.
 //

@@ -16,7 +16,7 @@
 //
 // Operations (all POST, body shapes below):
 //   { code }
-//     → returns { data: <full practice JSON> }
+//     → returns { data: <paired physician schedule, credits and display settings> }
 //   { code, action: 'add-credit', credit: {ts, hours, reason} }
 //     → appends to practice.physicianCredits, returns { ok, credit }
 //   { code, action: 'edit-credit', creditId, patch: {ts?, hours?, reason?} }
@@ -25,6 +25,7 @@
 //     → removes the credit (must belong to this physId)
 
 import { createClient } from 'jsr:@supabase/supabase-js@2';
+import { projectWidgetCredit, projectWidgetData } from './projection.ts';
 
 const SB_URL  = Deno.env.get('SUPABASE_URL')!;
 const SVC_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -82,7 +83,7 @@ async function hmacB64Url(secret: string, msg: string): Promise<string> {
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...CORS, 'Content-Type': 'application/json' },
+    headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
   });
 }
 
@@ -130,35 +131,6 @@ async function practiceSigningSecret(sb: any, practiceId: string, create = false
     .select('secret').eq('practice_id', practiceId).single();
   if (racedErr || !raced?.secret) throw new Error('pairing secret creation could not be confirmed');
   return String(raced.secret);
-}
-
-// Strip practice-level secrets from the blob before handing it to the widget.
-// SECURITY (2026-07): the `read` action returned the entire practice JSON,
-// which included cfg._widgetSecret (the HMAC signing key for pairing codes) and
-// the widgetPairings records — a widget that received one could forge or
-// enumerate pairings. The widget only needs schedule/wRVU/credit data, so we
-// deep-clone and remove anything secret-shaped.
-function sanitizeForWidget(p: any): any {
-  let c: any;
-  try { c = JSON.parse(JSON.stringify(p)); } catch (_) { return {}; }
-  if (c && c.cfg && typeof c.cfg === 'object') {
-    // Broadened to catch bare *key (e.g. mapsKey — a live Google Maps API key)
-    // and *credential, not just *apikey.
-    for (const k of Object.keys(c.cfg)) {
-      if (/secret|token|password|api|key|credential|private/i.test(k)) delete c.cfg[k];
-    }
-  }
-  if (c) delete c.widgetPairings;               // per-code signing material
-  // WHITELIST user fields — the widget only needs identity/display. A blacklist
-  // missed per-user bearer credentials (calFeedToken, a 30-day ICS bearer that
-  // survives pairing revocation); a whitelist drops those and any future secret.
-  if (Array.isArray(c?.users)) {
-    c.users = c.users.map((u: any) => u ? {
-      id: u.id, physId: u.physId, first: u.first, last: u.last,
-      role: u.role, degree: u.degree, active: u.active, color: u.color,
-    } : u);
-  }
-  return c;
 }
 
 // `purpose` differentiates two issuing flows that share the same
@@ -244,18 +216,12 @@ function assertActiveWidgetPairing(practice: any, payload: any, code: string): v
   const pairings = practice.widgetPairings;
   const tokenVersion = +(payload?.v || 1);
   if (tokenVersion < 2 || payload?.pairingId == null) throw new Error('untracked legacy pairing rejected');
-  const fp = codeFingerprint(code);
-  const pairingId = payload?.pairingId != null ? +payload.pairingId : null;
-  const now = Date.now();
-  const match = pairings.find((p: any) => {
-    if (!p) return false;
-    const idMatches = pairingId != null && +p.id === pairingId;
-    const fpMatches = pairingId == null && fp && p.fingerprint === fp;
-    if (!idMatches && !fpMatches) return false;
-    if (+p.physId !== +payload.physId) return false;
-    if (p.exp && new Date(p.exp).getTime() < now) return false;
-    return true;
-  });
+  const fingerprint = codeFingerprint(code);
+  const match = pairings.find((pairing: any) =>
+    pairing && +pairing.id === +payload.pairingId && +pairing.physId === +payload.physId &&
+    pairing.fingerprint === fingerprint && Number.isFinite(Date.parse(pairing.exp)) &&
+    Date.parse(pairing.exp) > Date.now()
+  );
   if (!match) throw new Error('pairing revoked or not active — ask admin to issue a fresh code');
 }
 
@@ -640,7 +606,7 @@ Deno.serve(async (req: Request) => {
 
   // ── READ ────────────────────────────────────────────────────────
   if (action === 'read') {
-    return jsonResp({ data: sanitizeForWidget(practice) });
+    return jsonResp({ data: projectWidgetData(practice, payload.physId) });
   }
 
   async function loadFreshPracticeForWrite(): Promise<{ practice: any; savedAt: string | null }> {
@@ -693,8 +659,8 @@ Deno.serve(async (req: Request) => {
     const latest = snapshot.practice;
     // Soft cap on credit history per physician — protects against
     // accidental flood (e.g. a buggy widget retry loop).
-    const myCreditCount = latest.physicianCredits.filter((c: any) => c.physId === payload.physId).length;
-    if (myCreditCount > 1000) return jsonResp({ error: 'credit history limit reached for this physician (1000)' }, 429);
+    const myCreditCount = latest.physicianCredits.filter((c: any) => Number(c.physId) === Number(payload.physId)).length;
+    if (myCreditCount >= 1000) return jsonResp({ error: 'credit history limit reached for this physician (1000)' }, 429);
     const credit = {
       id: allocateId(latest),
       physId: payload.physId,
@@ -707,7 +673,7 @@ Deno.serve(async (req: Request) => {
     latest.physicianCredits.push(credit);
     const write = await writePracticeData(latest, snapshot.savedAt);
     if (write.error) return jsonResp({ error: 'write failed: ' + write.error.message }, write.conflict ? 409 : 500);
-    return jsonResp({ ok: true, credit });
+    return jsonResp({ ok: true, credit: projectWidgetCredit(credit) });
   }
 
   // ── EDIT CREDIT ─────────────────────────────────────────────────
@@ -722,7 +688,7 @@ Deno.serve(async (req: Request) => {
     const idx = latest.physicianCredits.findIndex((c: any) => c.id === id);
     if (idx < 0) return jsonResp({ error: 'credit not found' }, 404);
     const credit = latest.physicianCredits[idx];
-    if (credit.physId !== payload.physId) return jsonResp({ error: 'cannot edit another physician\'s credit' }, 403);
+    if (Number(credit.physId) !== Number(payload.physId)) return jsonResp({ error: 'cannot edit another physician\'s credit' }, 403);
     if (patch.hours != null) {
       const h = +patch.hours;
       if (!h || h <= 0 || h > 24) return jsonResp({ error: 'hours must be in (0, 24]' }, 400);
@@ -738,7 +704,7 @@ Deno.serve(async (req: Request) => {
     latest.physicianCredits[idx] = credit;
     const write = await writePracticeData(latest, snapshot.savedAt);
     if (write.error) return jsonResp({ error: 'write failed: ' + write.error.message }, write.conflict ? 409 : 500);
-    return jsonResp({ ok: true, credit });
+    return jsonResp({ ok: true, credit: projectWidgetCredit(credit) });
   }
 
   // ── DELETE CREDIT ───────────────────────────────────────────────
@@ -751,7 +717,7 @@ Deno.serve(async (req: Request) => {
     const latest = snapshot.practice;
     const idx = latest.physicianCredits.findIndex((c: any) => c.id === id);
     if (idx < 0) return jsonResp({ error: 'credit not found' }, 404);
-    if (latest.physicianCredits[idx].physId !== payload.physId) {
+    if (Number(latest.physicianCredits[idx].physId) !== Number(payload.physId)) {
       return jsonResp({ error: 'cannot delete another physician\'s credit' }, 403);
     }
     latest.physicianCredits.splice(idx, 1);
@@ -775,6 +741,15 @@ Deno.serve(async (req: Request) => {
     const reviewerUid = reviewerUser && reviewerUser.id;
     if (!reviewerUid || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(reviewerUid)))
       return jsonResp({ error: 'reader has no linked account; cannot open a review' }, 409);
+    // The practice roster may still reference a user who moved, was deleted
+    // or lost access. Resolve the live account before opening a review for it.
+    const { data: account, error: accountError } = await sb.auth.admin.getUserById(String(reviewerUid));
+    const reviewer = account?.user;
+    if (accountError || !reviewer || reviewer.deleted_at ||
+        (reviewer.banned_until && Date.parse(reviewer.banned_until) > Date.now()) ||
+        reviewer.app_metadata?.practiceId !== payload.practiceId) {
+      return jsonResp({ error: 'reader has no active account in this practice' }, 403);
+    }
     const accIn = (body.accession || '').toString().trim();
     let mrn = (body.mrn || '').toString().trim();
     if (!mrn && accIn) {

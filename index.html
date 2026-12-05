@@ -8592,9 +8592,8 @@ IMPRESSION: Three-level lumbar kyphoplasty without complication.`,
     </div>
 
     <div class="note ni" style="margin-top:14px;font-size:11px;color:var(--txt3);line-height:1.55">
-      <strong>Storage:</strong> connections are persisted to your browser (localStorage key <code>rs.pacs.connections</code>).
-      For multi-user deployment, swap the storage adapter to Supabase — the table schema is
-      mirrored in the API reference tab.
+      Connection drafts on this device belong to your account and selected practice. Configure integration credentials on your server.
+      Earlier device-wide drafts were cleared because they could contain credentials. Rotate any credentials you previously entered here.
     </div>
   </div>
 
@@ -8775,7 +8774,7 @@ Content-Type: application/json   <em>(or text/hl7 for raw HL7)</em>
       <div class="card">
         <div class="card-title">Connection schema</div>
         <p style="font-size:12px;line-height:1.55;color:var(--txt2);margin:0 0 10px">
-          Each connection persists as a row. Swap the localStorage adapter for Supabase by enabling RLS on this table.
+          This example stores connection metadata. Keep integration credentials in a separate server-side secret store.
         </p>
         <pre style="background:var(--bg2);padding:10px;border-radius:4px;font-size:11px;line-height:1.55;white-space:pre-wrap">create table pacs_connections (
   id          uuid primary key default gen_random_uuid(),
@@ -8877,7 +8876,6 @@ create table pacs_inbound (
     epic_fhir: [
       {key:"base_url",label:"FHIR base URL",placeholder:"https://fhir.epic.example/api/FHIR/R4"},
       {key:"client_id",label:"OAuth client ID"},
-      {key:"client_secret",label:"OAuth client secret",type:"password"},
       {key:"scope",label:"Scope",default:"system/DiagnosticReport.read"},
       {key:"category",label:"Category filter",default:"RAD"},
       {key:"poll_interval",label:"Poll interval (sec)",type:"number",default:300},
@@ -8891,8 +8889,6 @@ create table pacs_inbound (
     ],
     webhook: [
       {key:"url",label:"Inbound URL (read-only)",default:"https://radapp.example/api/pacs/ingest",readonly:true,note:"Generated when the connection is saved in production."},
-      {key:"api_key",label:"Bearer token (read-only)",default:"will-be-issued-on-save",readonly:true,note:"Provide this token to the vendor's outbound config."},
-      {key:"signature_secret",label:"HMAC signature secret (optional)"},
     ],
     folder: [
       {key:"path",label:"Folder path on listener host",placeholder:"/var/spool/radapp/inbound"},
@@ -8904,8 +8900,6 @@ create table pacs_inbound (
       {key:"bucket",label:"Bucket",placeholder:"radapp-reports"},
       {key:"prefix",label:"Key prefix",placeholder:"riverview/"},
       {key:"region",label:"Region",default:"us-east-2"},
-      {key:"access_key_id",label:"Access key ID"},
-      {key:"secret_access_key",label:"Secret access key",type:"password"},
       {key:"poll_interval",label:"Poll interval (sec)",type:"number",default:120},
     ],
   };
@@ -8916,13 +8910,27 @@ create table pacs_inbound (
   };
 
   /* ─── localStorage adapter ──────────────────────────────────────────── */
-  const STORAGE_KEY = "rs.pacs.connections";
+  // Legacy drafts contain unlabelled, potentially credential-bearing data. They
+  // cannot be safely assigned to whichever account happens to open the upgrade.
+  try { localStorage.removeItem("rs.pacs.connections"); } catch(_) {}
+  function connectionKey(){
+    try {
+      return CU?.id && _ROW_ID ? 'rs.pacs.connections.v2:' + encodeURIComponent(CU.id) + ':' + encodeURIComponent(_ROW_ID) : '';
+    } catch(_) { return ''; } // The PACS script also runs before session initialization.
+  }
   function loadConnections(){
-    try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); }
-    catch(_){ return []; }
+    const key = connectionKey();
+    if(!key) return [];
+    try {
+      const rows = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(rows) ? rows : [];
+    } catch(_) { return []; }
   }
   function saveConnections(arr){
-    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(arr)); } catch(_){}
+    const key = connectionKey();
+    if(!key) return false;
+    try { localStorage.setItem(key, JSON.stringify(arr)); return true; }
+    catch(_) { return false; }
   }
   function newId(){
     return "conn_" + Math.random().toString(36).slice(2,10);
@@ -8930,6 +8938,7 @@ create table pacs_inbound (
 
   /* ─── form rendering ────────────────────────────────────────────────── */
   let editingId = null;
+  let editingScope = null;
 
   function escapeHTML(s){ return (s||"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch])); }
 
@@ -9004,7 +9013,16 @@ create table pacs_inbound (
   window.pacsSaveConnection = function(){
     const name = document.getElementById("pacs-name").value.trim();
     if(!name){ pacsStatus("Name is required.","error"); return; }
+    const key = connectionKey();
+    if(!key || key !== editingScope){ pacsOpenConnections(); pacsStatus("Reopen the draft for the current account and practice.","error"); return; }
     const {vendor,cfg} = readConfigForm();
+    for(const field of ["signed_endpoint", "capd_endpoint", "base_url", "url"]){
+      if(!cfg[field]) continue;
+      try {
+        const endpoint = new URL(cfg[field]);
+        if(endpoint.username || endpoint.password || endpoint.search || endpoint.hash) throw new Error();
+      } catch(_) { pacsStatus("Enter a credential-free endpoint URL, without a query or fragment.","error"); return; }
+    }
     const conns = loadConnections();
     if(editingId){
       const i = conns.findIndex(c=>c.id===editingId);
@@ -9012,7 +9030,7 @@ create table pacs_inbound (
     } else {
       conns.push({id:newId(),name,vendor,config:cfg,status:"configured",lastSync:null});
     }
-    saveConnections(conns);
+    if(!saveConnections(conns)){ pacsStatus("Could not save on this device.","error"); return; }
     renderConnections();
     pacsStatus(editingId ? "Connection updated." : "Connection saved.","ok");
     editingId = null;
@@ -9022,10 +9040,12 @@ create table pacs_inbound (
     const c = loadConnections().find(c=>c.id===id);
     if(!c) return;
     editingId = id;
+    const scope = editingScope = connectionKey();
     document.getElementById("pacs-name").value = c.name || "";
     document.getElementById("pacs-vendor").value = c.vendor;
     pacsRenderConfig();
     setTimeout(()=>{
+      if(scope !== connectionKey() || editingId !== id) return;
       Object.entries(c.config||{}).forEach(([k,v])=>{
         const el = document.getElementById("pacs-cfg-" + k);
         if(!el) return;
@@ -9037,7 +9057,7 @@ create table pacs_inbound (
 
   window.pacsDeleteConnection = function(id){
     if(!confirm("Delete this connection?")) return;
-    saveConnections(loadConnections().filter(c=>c.id!==id));
+    if(!saveConnections(loadConnections().filter(c=>c.id!==id))){ pacsStatus("Could not delete on this device.","error"); return; }
     renderConnections();
   };
 
@@ -9049,14 +9069,49 @@ create table pacs_inbound (
     pacsStatus("","");
   };
 
+  window.pacsClearSession = function(){
+    editingScope = null;
+    if(!document.getElementById("pacs-name")) return;
+    pacsResetForm();
+    document.getElementById("pacs-conn-list").replaceChildren();
+    if(_recog){
+      _recog.onresult = _recog.onerror = _recog.onend = null;
+      try { _recog.abort(); } catch(_) {}
+      _recog = null;
+    }
+    if(_capd){
+      _capd.onopen = _capd.onmessage = _capd.onerror = _capd.onclose = null;
+      try { _capd.close(); } catch(_) {}
+      _capd = null;
+    }
+    _recogActive = false;
+    clearTimeout(_debounceTimer);
+    dictClear();
+    _setDictBtns(false);
+    RECENT.length = 0;
+    renderActivity();
+    for(const id of ["dict-capd-token", "dict-capd-url", "pacs-ingest-token", "pacs-ingest-body", "pacs-endpoint-url"]){
+      const el = document.getElementById(id);
+      if(el) el.value = "";
+    }
+    for(const id of ["pacs-token-status", "pacs-ingest-status", "pacs-extracted", "pacs-meta", "dict-capd-status"]){
+      document.getElementById(id)?.replaceChildren();
+    }
+  };
+  window.pacsOpenConnections = function(){
+    const scope = connectionKey();
+    if(scope !== editingScope){ pacsResetForm(); editingScope = scope; }
+    renderConnections();
+  };
+
   window.pacsTestConnection = function(){
     const {vendor,cfg} = readConfigForm();
     const issues = [];
     // Minimal validation per vendor
     if(vendor === "epic_fhir" && (!cfg.base_url || !cfg.client_id)) issues.push("FHIR base URL and client ID required");
     if(vendor === "hl7_listener" && (!cfg.bind_port)) issues.push("Bind port required");
-    if(vendor === "fluency" && !cfg.endpoint) issues.push("Outbound endpoint required");
-    if(vendor === "s3" && (!cfg.bucket || !cfg.access_key_id)) issues.push("Bucket and access key required");
+    if(vendor === "fluency" && !cfg.signed_endpoint) issues.push("Outbound endpoint required");
+    if(vendor === "s3" && !cfg.bucket) issues.push("Bucket required");
     if(issues.length){ pacsStatus("✗ "+issues.join(", "),"error"); return; }
     pacsStatus("✓ Config OK — production listener would run a live handshake here.","ok");
   };
@@ -9246,8 +9301,10 @@ create table pacs_inbound (
     const sendFmt = (fmt==="plain") ? "json" : fmt;
     pacsIngestStatus("Ingesting…","ok");
     let res;
+    const scope = _rsReadScope();
     try { res = await _rsIngestPaste(sendFmt, payload); }
-    catch(e){ pacsIngestStatus("✗ "+(e&&e.message||e),"error"); return; }
+    catch(e){ if(scope !== _rsReadScope()) return; pacsIngestStatus("✗ "+(e&&e.message||e),"error"); return; }
+    if(scope !== _rsReadScope()) return;
     if(!res || res.error){ pacsIngestStatus("✗ "+((res&&res.error)||"ingest failed"),"error"); return; }
     const who = res.matched ? "" : " (interpreter unmatched — set PACS aliases on the physician)";
     pacsIngestStatus(`✓ Stored ${res.report_uid}${who}.`,"ok");
@@ -9564,8 +9621,11 @@ create table pacs_inbound (
     const url = document.getElementById("dict-capd-url").value.trim();
     const token = document.getElementById("dict-capd-token").value.trim();
     if(!url){ _capdStatus("URL required.","error"); return; }
+    if(token && !/^wss:\/\//i.test(url)){ _capdStatus("A secure wss:// endpoint is required for a token.","error"); return; }
     try {
+      if(_capd){ _capd.onmessage = _capd.onclose = null; _capd.close(); }
       _capd = token ? new WebSocket(url, [token]) : new WebSocket(url);
+      document.getElementById("dict-capd-token").value = "";
     } catch(e){ _capdStatus("✗ "+e.message,"error"); return; }
     _capd.onopen = ()=>{ _capdStatus("✓ Connected — waiting for interim transcripts.","ok"); _setDictBtns(true); };
     _capd.onmessage = (ev)=>{
@@ -16370,7 +16430,7 @@ function _refreshCurrentPage(){
     'open-shifts':renderOpenShifts,'user-mgmt':renderUserMgmt,
     settings:renderSettings,'site-slots':renderSiteSlots,'ir-slots':renderIRSlots,'ai-agent':renderAIAgent,'practices':renderPracticesPage,
     'ir-shift-slots':renderIRShiftSlots,'import':renderImportPage,
-    'comm-prefs':renderCommPrefs,'broadcast':renderBroadcast,
+    'comm-prefs':renderCommPrefs,'broadcast':renderBroadcast,'pacs':window.pacsOpenConnections,
     'tumor-boards':renderTumorBoards,'publish':renderPublish,
     'clinics':renderClinics,'timelog':renderTimeLog,
     'wrvu':renderWrvu,'peer-review':renderPeerReview,
@@ -18575,7 +18635,7 @@ async function switchPractice(id,name){
         const k = localStorage.key(i);
         if(!k) continue;
         if(!/^rs\./.test(k)) continue;
-        if(_keepKeys.has(k)) continue;
+        if(_keepKeys.has(k) || k.startsWith('rs.pacs.connections.v2:')) continue;
         if(k.startsWith('rs.ann-dismissed:')) continue;  // per-user dismissals
         if(k.startsWith('rs.scroll.')) continue;          // page scroll positions
         drop.push(k);
@@ -19328,7 +19388,7 @@ function nav(pg, el, subTab, opts){
     'auto-assign':()=>{},'ir-cal':renderIRCal,'ir-shifts':renderIRShiftBuilder,'ir-builder':renderIRBuilder,'ir-shift-auto':renderIRShiftAutoPage,'ir-auto':()=>{},'ir-rebalance':renderIRRebalancePrep,
     'anchor-report':renderAnchorReport,'unfilled':renderUnfilled,fte:_renderFTECurrent,holidays:renderHolidays,chat:renderChat,swaps:renderSwaps,'open-shifts':renderOpenShifts,
     'user-mgmt':renderUserMgmt,settings:renderSettings,'site-slots':renderSiteSlots,'ir-slots':renderIRSlots,'import':renderImportPage,'ir-shift-slots':renderIRShiftSlots,'ir-shift-auto':renderIRShiftAutoPage,'ai-agent':renderAIAgent,'practices':renderPracticesPage,'widget':renderWidgetPage,
-    'comm-prefs':renderCommPrefs,'broadcast':renderBroadcast,
+    'comm-prefs':renderCommPrefs,'broadcast':renderBroadcast,'pacs':window.pacsOpenConnections,
     'tumor-boards':renderTumorBoards,'publish':renderPublish,
     'clinics':renderClinics,'timelog':renderTimeLog,
     'wrvu':renderWrvu,'peer-review':renderPeerReview,
@@ -35503,6 +35563,7 @@ function _rsReportsStartLive(){
 // cached reports, never re-binds realtime for the new practice, and the peer
 // nudge/badge never re-arms.
 function _rsTeardown(){
+  if(typeof window !== 'undefined' && window.pacsClearSession) window.pacsClearSession();
   _rsReadGeneration++;
   try{ if(_rsReportsChannel){ _rsReportsChannel.unsubscribe(); } }catch(_){}
   _rsReportsChannel = null;
@@ -36239,7 +36300,9 @@ async function pacsRevealToken(){
   const urlEl=document.getElementById('pacs-endpoint-url'), tokEl=document.getElementById('pacs-ingest-token');
   if(urlEl) urlEl.value=_pacsEndpointUrl();
   if(st) st.textContent='Checking credential status…';
+  const scope=_rsReadScope();
   const tok=await _rsGetIngestToken();
+  if(scope!==_rsReadScope()) return;
   if(!tok){
     if(tokEl) tokEl.value='Not configured';
     if(st){ st.textContent='No credential is configured. Rotate to issue one, then copy it immediately.'; st.style.color='var(--txt3)'; }
@@ -36253,7 +36316,9 @@ async function pacsRotateToken(){
   if(!confirm('Rotate the ingest token? Any PACS feed using the old token will stop working until you update it with the new one.')) return;
   const st=document.getElementById('pacs-token-status');
   if(st) st.textContent='Rotating…';
+  const scope=_rsReadScope();
   const tok=await _rsRotateIngestToken();
+  if(scope!==_rsReadScope()) return;
   if(!tok){ if(st){ st.textContent='Rotation failed (admin only).'; st.style.color='var(--red-t)'; } return; }
   const urlEl=document.getElementById('pacs-endpoint-url'), tokEl=document.getElementById('pacs-ingest-token');
   if(urlEl) urlEl.value=_pacsEndpointUrl(); if(tokEl) tokEl.value=tok;
@@ -57869,10 +57934,9 @@ async function _testPairingCode(){
     if(resp.ok){
       let parsed = null;
       try{ parsed = JSON.parse(body); } catch(_){}
-      const physCount = ((parsed?.data?.physicians) || []).length;
-      const shiftCount = ((parsed?.data?.drShifts) || []).length;
+        const shiftCount = ((parsed?.data?.drShifts) || []).length;
       if(parsed && parsed.data){
-        out.innerHTML = `<span style="color:var(--green-t,#15803d)">✓ Test passed via widget-data edge function. Practice has ${physCount} physician${physCount===1?'':'s'} and ${shiftCount} DR shift${shiftCount===1?'':'s'}. The widget will work with this code.</span>`;
+        out.innerHTML = `<span style="color:var(--green-t,#15803d)">✓ Test passed via widget-data edge function. This pairing can read ${shiftCount} DR shift${shiftCount===1?'':'s'} for the selected physician. The widget will work with this code.</span>`;
       } else {
         out.innerHTML = `<span style="color:var(--amber,#d97706)">⚠ Edge function returned 200 OK but no data field. Body: <code style="font-family:ui-monospace,monospace;font-size:10.5px">${escHtml(body.slice(0, 300))}</code></span>`;
       }
