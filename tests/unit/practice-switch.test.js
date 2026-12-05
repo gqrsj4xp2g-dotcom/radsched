@@ -230,3 +230,17 @@ test('patch CAS, checksum fallback, and a missing RPC retain the full save conte
     if(outcome==='missing'){await save();assert.equal(names.at(-1),'rs_save_practice_cas');}
   }
 });
+
+test('physician-side mutations refresh cached views and accept committed notes without queuing a blob save',()=>{
+  const ctx=applyFixture();
+  Object.assign(ctx,{CU:{id:2,role:'physician'},_dirtySeq:4,_hasUnsavedChanges:false,
+    _isAdminOrSU:()=>false,invalidations:0,_markDateIdxDirty:()=>ctx.invalidations++});
+  vm.runInContext(appFunction('triggerSave')+'\ntriggerSave()',ctx);
+  assert.equal(ctx.invalidations,1);
+  assert.equal(ctx._dirtySeq,4);
+  assert.equal(ctx._hasUnsavedChanges,false);
+  // A stale automatic dirty marker from boot is not an uploadable physician draft.
+  ctx._hasUnsavedChanges=true;
+  assert.equal(vm.runInContext("_applyRemoteData({cellNotes:{'2027-01-01':'committed'},savedAt:'2026-12-05T12:00:00Z'})",ctx),true);
+  assert.equal(ctx.S.cellNotes['2027-01-01'],'committed');
+});

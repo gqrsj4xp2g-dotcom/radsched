@@ -14911,15 +14911,18 @@ window.addEventListener('unhandledrejection', e => {
 
 function triggerSave(){
   if(_isRestoring)return;
+  // Invalidate the date-keyed shift index so the next render rebuilds it
+  // from the post-mutation state. Cheap counter-bump; rebuild itself is lazy.
+  if(typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
+  // A physician's self-service action writes through its own RPC. Refresh local
+  // lookups, but do not create a whole-practice draft that blocks the next pull.
+  if(!CU || (CU.role && !_isAdminOrSU())) return;
   // rs-v125 sync bookkeeping — see "Save-conflict handling" above _pushToSupabase.
   _dirtySeq++;
   if(_lastTrustedInputAt && (Date.now() - _lastTrustedInputAt) < _USER_EDIT_WINDOW_MS) _userEditPending = true;
   if(!_hasUnsavedChanges) _syncNoteDirty();
   _hasUnsavedChanges=true;
   S._lastLocalChange = Date.now(); // used by _applyRemoteData's stale-remote guard
-  // Invalidate the date-keyed shift index so the next render rebuilds it
-  // from the post-mutation state. Cheap counter-bump; rebuild itself is lazy.
-  if(typeof _markDateIdxDirty === 'function') _markDateIdxDirty();
   // Snapshot for undo. _undoSuppressNext prevents a snapshot when triggerSave
   // was itself triggered by an undo/redo restore.
   if(typeof _undoSnapshot === 'function') _undoSnapshot('edit');
@@ -16506,7 +16509,9 @@ function _applyRemoteData(d, replaceDraft=false){
   // The server revision is the CAS baseline. Wall clocks do not establish
   // whether it contains our draft. Preserve pending edits until the existing
   // save/conflict flow acknowledges them or the user chooses "Load latest".
-  if(!replaceDraft && (_saveConflict || _hasUnsavedChanges || (_isSaving && S._lastLocalChange))){
+  const pendingWrite = _hasUnsavedChanges || (_isSaving && S._lastLocalChange);
+  const readOnlyUser = typeof CU !== 'undefined' && CU && CU.role && !_isAdminOrSU();
+  if(!replaceDraft && (_saveConflict || (pendingWrite && !readOnlyUser))){
     if(!_saveConflict && !_isSaving && _userEditPending){
       const stamp = d._dbSavedAt || d.savedAt;
       if(stamp && !_sameInstant(stamp, S._remoteSavedAt)) _onSaveConflict(stamp, 'remote-update');
