@@ -19,9 +19,14 @@ const source = [
   'parseDateLocal', 'fmtDate', 'addDays', 'getWeek', 'vacDays', '_awayDays', '_physStartDate',
   '_physStartedBy', '_confirmBeforeStart', '_drSlotWeek', '_drAutoDatesFree', '_drAutoRulesOk',
   '_physBookingsOnDate', '_has2ndOr3rdShift', 'natLangRulesOk', 'tbRulesOk', 'callDayRulesOk',
-  '_drDayFte', '_wkndNeedsFor', '_wkndNeedCount', '_wkndYearCap', '_hasAdjacentWeekend',
+  '_drAutoPlan', '_aaSetGapPlan', '_aaTakeGapPlan', '_aaOpenShiftsToPost', '_aaPostGaps',
+  'isMonthLocked', '_canEditDate', '_drDayFte', '_wkndNeedsFor', '_wkndNeedCount', '_wkndYearCap', '_hasAdjacentWeekend',
   '_filterCellsByPeriod', 'maxDR', 'drEffectiveTarget', 'previewAA', 'applyAA', '_scanUnfilled',
   '_isPhysOnVacation', '_rotationPhysIdsFor', '_rotationSlotEligible', '_migrateRotationToSlots',
+  '_holDateCoverage', '_holDRDateHolders', '_holIRDateHolders', '_holPoolHolders', '_holBlockMissing',
+  '_holNeedsActive', '_holNeedsFor', '_holIRSlotPlan', '_holOpenIRCall', '_holBlockDates', '_holIsIRPool',
+  '_irHolSlotsFor', '_holRowPool', '_holIRCallGroupOf', '_holPoolName', '_irCallPhys', '_holIsHistRow',
+  '_holIRCallSlot', '_isHolidaySyncedCall', 'getIRGroups', '_cfteHasRows', '_cfteRowsOf',
   '_assignRotation', '_missingShiftSubNeeds', '_ssSetTotalSlot', 'saveEditWkCall'
 ].map(readFunction).join('\n');
 
@@ -59,6 +64,8 @@ function practice(date = '2026-11-23', type = 'weekday', ids = [1, 2]) {
     wkCnt: id => S.weekendCalls.filter(s => s.physId === id).length,
     dayConditionSiteOk: () => true, siteRuleOk: () => true, sequenceOk: () => true,
     isSoldBackDate: () => false, isHolidayBlackout: () => false, _wkndDayOk: () => true,
+    _isRestoring: false, _aaGapPlan: null, _drHolidayWeekendNear: () => false,
+    _cfteLive: () => new Set(S.irGroups || []), _holFmtDates: dates => dates.join(' + '), pname: String,
     _wkndIsSummer: () => false, _editingWkId: null, escHtml: String
   });
   vm.runInContext(source, context);
@@ -93,6 +100,8 @@ test('weekend call uses both dates and Apply rechecks new conflicts', () => {
   assert.match(ui['aa-box'].innerHTML, /1 skipped/);
   context.previewAA();
   assert.equal(S.aaPreview.length, 0);
+  assert.equal(S.openShifts.length, 0);
+  context.applyAA();
   assert.equal(S.openShifts.filter(s => s.shiftType === 'Weekend Call').length, 1);
 });
 
@@ -170,4 +179,125 @@ test('specialty coverage counts distinct physicians, including duplicate shift r
   assert.deepEqual(Array.from(context._missingShiftSubNeeds(date, 'Hospital', '1st')), ['Body (have 1, need 2)']);
   S.drShifts.push({ ...slot, id: 3, physId: 2 });
   assert.deepEqual(Array.from(context._missingShiftSubNeeds(date, 'Hospital', '1st')), []);
+});
+
+
+test('DR bulk apply refuses locked dates, including a Sunday in the following month', () => {
+  for (const lockAfterPreview of [false, true]) {
+    const { S, date, month, context, ui, persisted } = practice(undefined, 'weekday', [1]);
+    context._ssSetTotalSlot('Hospital', 1, '1st', 1);
+    if (!lockAfterPreview) S.lockedMonths = [month];
+    context.previewAA();
+    S.lockedMonths = [month];
+    const savedBefore = JSON.stringify(persisted());
+    context.applyAA();
+    assert.equal(S.drShifts.length, 0);
+    assert.equal(S.nextId, 100);
+    assert.equal(JSON.stringify(persisted()), savedBefore);
+    assert.match(ui['aa-box'].innerHTML, /is locked/);
+    S.lockedMonths = [];
+    context.previewAA();
+    context.applyAA();
+    assert.equal(S.drShifts[0].date, date);
+  }
+  const { S, context } = practice('2026-10-31', 'weekend', [1]);
+  S.wkndNeeds = { '': {day: 1} };
+  S.lockedMonths = ['2026-11'];
+  context.previewAA();
+  context.applyAA();
+  assert.equal(S.weekendCalls.length, 0);
+  assert.equal(S.nextId, 100);
+});
+
+test('DR apply rechecks capacity and availability before writing any row of the previous preview', () => {
+  for (const change of ['vacation', 'occupied', 'no-demand']) {
+    const { S, date, context, ui } = practice(undefined, 'weekday', [1]);
+    context._ssSetTotalSlot('Hospital', 1, '1st', 1);
+    context.previewAA();
+    if (change === 'vacation') S.vacations.push({physId: 1, start: date, end: date});
+    if (change === 'occupied') S.drShifts.push({id: 12, physId: 9, date, site: 'Hospital', shift: '1st'});
+    if (change === 'no-demand') context._ssSetTotalSlot('Hospital', 1, '1st', 0);
+    context.applyAA();
+    assert.equal(S.drShifts.some(x => x.physId === 1), false);
+    assert.equal(S.nextId, 100);
+    assert.match(ui['aa-box'].innerHTML, /1 skipped/);
+  }
+});
+
+test('remote Home vacancies post only on Apply, in the required quantity, while still open and unlocked', () => {
+  for (const mode of ['locked', 'fresh', 'filled']) {
+    const { S, date, month, context } = practice(undefined, 'weekday', []);
+    context._ssSetTotalSlot(remote, 1, 'Home', 2);
+    context.previewAA();
+    context.previewAA();
+    assert.equal(S.openShifts.length, 0);
+    assert.equal(S.nextId, 100);
+    if (mode === 'locked') S.lockedMonths = [month];
+    if (mode === 'filled') S.drShifts.push({id: 11, physId: 7, date, site: remote, shift: 'Home'});
+    context.applyAA();
+    assert.equal(S.openShifts.length, mode === 'fresh' ? 2 : 0);
+    if (mode === 'fresh') {
+      context.previewAA(); context.applyAA();
+      assert.equal(S.openShifts.length, 2);
+    }
+  }
+});
+
+test('DR holiday gaps use distinct headcount, the configured slots and shared dates', () => {
+  const { S, date, month, context } = practice();
+  S.irGroups = [];
+  S.holidayDefs = [{name: 'A', year: 2026, dates: [date], drSlots: 0}];
+  S.holidays = [];
+  const gaps = () => context._scanUnfilled({fromYM: month, months: 1, cat: 'holiday', group: 'DR'}).length;
+  assert.equal(gaps(), 0);
+  S.holidayDefs[0].drSlots = 2;
+  assert.equal(gaps(), 2);
+  S.holidays.push({id: 1, physId: 1, name: 'A', group: 'DR', year: 2026, date});
+  S.holidays.push({...S.holidays[0], id: 2});
+  assert.equal(gaps(), 1);
+  S.holidayDefs.push({name: 'B', year: 2026, dates: [date], drSlots: 1});
+  assert.equal(gaps(), 1);
+  S.holidays.push({...S.holidays[0], id: 3, name: 'B', physId: 2});
+  assert.equal(gaps(), 0);
+});
+
+test('IR shared holidays count distinct physicians on a call date, including the Friday-to-Monday span', () => {
+  const { S, month, context } = practice('2026-11-24');
+  S.irGroups = ['North'];
+  S.physicians.forEach(p => p.irGroup = 'North');
+  for (const [first, next] of [['2026-11-24', '2026-11-24'], ['2026-11-21', '2026-11-23']]) {
+    S.holidayDefs = [
+      {name: 'A', year: 2026, dates: [first], irSlotsByGroup: {North: 2}},
+      {name: 'B', year: 2026, dates: [next], irSlotsByGroup: {North: 1}}
+    ];
+    S.holidays = [{id: 1, physId: 1, name: 'B', group: 'IR-North', year: 2026, date: next}];
+    const count = () => Array.from(context._holDateCoverage(first).open, x => x.open);
+    assert.deepEqual(count(), [1]);
+    let open = context._holOpenIRCall(S.holidayDefs[0]);
+    assert.deepEqual(Array.from(open, x => x.open), [1]);
+    if (first === next) {
+      const gaps = context._scanUnfilled({fromYM: month, months: 1, cat: 'holiday', group: 'North'});
+      assert.equal(gaps.length, 1);
+      assert.match(gaps[0].detail, /1 of 2 slots open/);
+    }
+    S.holidays.push({...S.holidays[0], id: 2, name: 'A', date: first});
+    assert.deepEqual(count(), [1]);
+    S.holidays.push({...S.holidays[1], id: 3, physId: 2});
+    assert.deepEqual(count(), []);
+    assert.equal(context._holOpenIRCall(S.holidayDefs[0]).length, 0);
+  }
+});
+
+test('IR multi-day headcount reports all missing positions on each date', () => {
+  const first='2026-11-24', next='2026-11-25';
+  const { S, context } = practice(first);
+  S.irGroups=['North']; S.physicians.forEach(p => p.irGroup='North');
+  S.holidayDefs=[{name:'A',year:2026,dates:[first,next],irSlotsByGroup:{North:2}}];
+  S.holidays=[{id:1,physId:1,name:'A',date:first,year:2026,group:'IR-North'}];
+  const count=date => Array.from(context._holDateCoverage(date).open, x => x.open);
+  assert.deepEqual(count(first),[1]); assert.deepEqual(count(next),[2]);
+  S.holidays.push({...S.holidays[0],id:2,date:next});
+  assert.deepEqual(count(next),[1]);
+  S.holidays.push({...S.holidays[0],id:3,physId:2,date:next});
+  assert.deepEqual(count(next),[]);
 });

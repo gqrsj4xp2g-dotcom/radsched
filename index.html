@@ -45764,8 +45764,7 @@ function _drAutoRulesOk(p, ctx){
   return natLangRulesOk(ctx) && tbRulesOk(p, ctx) && callDayRulesOk(p, ctx);
 }
 
-function previewAA(){
-  if(!_adminOnly('preview auto-assign')) return;
+function _drAutoPlan(){
   const ym=document.getElementById('aa-mo').value||_todayLocalYM();
   const typ=document.getElementById('aa-type').value;
   // Build period: 'month' (default), 'semi-1', or 'semi-2'. The half-month
@@ -45981,16 +45980,14 @@ function previewAA(){
         cnt[p.id].home++;
         homeCount++;
       }
-      let posted=S.openShifts.filter(o=>!o.claimedBy && o.date===c.date && o.site===homeSite && o.shiftType==='Home Shift').length;
       for(let i=homeCount;i<homeNeed;i++){
         gaps.push(`${c.date} ${homeSite} Home`);
-        if(posted>0){ posted--; continue; }
-        S.openShifts.push({id:S.nextId++,date:c.date,shiftType:'Home Shift',sub:'',site:homeSite,group:'DR',claimedBy:null,notes:''});
+        gapPosts.push({kind:'home',date:c.date,site:homeSite,shiftType:'Home Shift',sub:''});
       }
     });
   }
+  const excluded = [];
   if(typ==='weekend'||typ==='both'){
-    const excludedWeekends = []; // {satDate, matchedDate, reason} for diagnostic output
     cells.filter(c=>c.day&&c.dow===6).forEach(c=>{
       // HOLIDAY WEEKENDS are excluded from the auto-builder up front: if
       // EITHER Saturday or Sunday is a defined holiday, holiday call covers
@@ -46005,7 +46002,7 @@ function previewAA(){
       const sunIsHoliday = isHolidayBlackout(sunDate);
       if(satIsHoliday || sunIsHoliday){
         const reason = _holidayReasonFor(satIsHoliday ? c.date : sunDate);
-        excludedWeekends.push({satDate: c.date, matchedDate: satIsHoliday ? c.date : sunDate, reason, allHoliday: satIsHoliday && sunIsHoliday});
+        excluded.push({satDate: c.date, matchedDate: satIsHoliday ? c.date : sunDate, reason, allHoliday: satIsHoliday && sunIsHoliday});
         return;
       }
       // 2026-07 redesign: each needed slot is TWO shifts (day + swing);
@@ -46072,14 +46069,18 @@ function previewAA(){
         });
       });
     });
-    // Stash excluded weekends in a module-level var so the UI render can show them
-    S._lastAAExcludedHolidayWknds = excludedWeekends;
   }
-  // rs-v144: the stash is not a change to the practice — it used to mark it changed (a save, an undo step).
-  { const _r0=_isRestoring; _isRestoring=true; try{ S.aaPreview=preview; } finally { _isRestoring=_r0; } }
-  // What Apply will post for the gaps (nothing is posted now), and how many are on the market already.
-  const _toPost=(typeof _aaOpenShiftsToPost==='function')?_aaOpenShiftsToPost(gapPosts):[];
-  if(typeof _aaSetGapPlan==='function') _aaSetGapPlan(preview,gapPosts);
+  return {ym,typ,drs,effTarget,preview,gaps,gapPosts,excluded};
+}
+
+function previewAA(){
+  if(!_adminOnly('preview auto-assign')) return;
+  const {ym,typ,drs,effTarget,preview,gaps,gapPosts,excluded}=_drAutoPlan();
+  // Previews are ephemeral: replacing the list opens no undo step or remote save.
+  const restoring=_isRestoring; _isRestoring=true;
+  try{ S.aaPreview=preview; } finally { _isRestoring=restoring; }
+  const _toPost=_aaOpenShiftsToPost(gapPosts);
+  _aaSetGapPlan(S.aaPreview,gapPosts);
   const hospPrev=preview.filter(a=>a.type==='wd');
   const homePrev=preview.filter(a=>a.type==='home');
   const wkPrev=preview.filter(a=>a.type==='wk');
@@ -46088,7 +46089,6 @@ function previewAA(){
 
   // Holiday-excluded weekends panel — weekends where BOTH Sat and Sun are defined
   // holidays (no regular weekend call needed; holiday call handles both days).
-  const excluded = S._lastAAExcludedHolidayWknds || [];
   if(excluded.length){
     html += `<div class="note ni" style="margin-bottom:10px;font-size:11px">
       <strong>🏖 ${excluded.length} holiday weekend${excluded.length>1?'s':''} skipped (Sat or Sun is a holiday)</strong> — holiday call covers ${excluded.length>1?'them':'it'}, not regular weekend call:
@@ -46160,41 +46160,47 @@ function previewAA(){
   }
   document.getElementById('aa-box').innerHTML=html;
   document.getElementById('aa-apply').style.display=(preview.length||_toPost.length)?'inline-block':'none';
-}function applyAA(){
-  if(!_adminOnly('apply auto-assign'))return;
-  // rs-v144: the gaps of the preview being applied are posted here (a preview no longer posts them). Only
-  // the gaps of THIS preview: a preview that was reset or replaced since posts nothing.
-  const _gapPosts=(typeof _aaTakeGapPlan==='function')?_aaTakeGapPlan(S.aaPreview):[];
-  if(!S.aaPreview.length&&!_gapPosts.length){ if(typeof _toast==='function') _toast('Run Preview first to see what will be assigned.','info'); return; }
-  const toApply=[...S.aaPreview];
-  S.aaPreview=[];
-  let applied=0;
-  toApply.forEach(a=>{
-    const p=_physById(a.physId);
-    const weekend=a.type==='wk';
-    const date=a.date||a.satDate;
-    const dates=weekend ? [date,a.sunDate||addDays(date,1)] : [date];
-    const ctx={physId:a.physId,date,site:a.site||'',shift:weekend?'wknd':a.shift,sub:a.sub||'',kind:weekend?'dr-weekend':'dr-shift'};
-    if(!p || !_drAutoDatesFree(p.id,dates) || !_drAutoRulesOk(p,ctx))return;
-    const ym=date.slice(0,7);
-    if(!weekend && drCnt(p.id,ym)>=drEffectiveTarget(p,ym))return;
-    applied++;
-    if(weekend)
+}
+
+function applyAA(){
+  if(!_adminOnly('apply auto-assign')) return;
+  const assignments=S.aaPreview;
+  const gaps=_aaTakeGapPlan(assignments);
+  if(!assignments.length&&!gaps.length){
+    if(typeof _toast==='function') _toast('Run Preview first to see what will be assigned.','info');
+    return;
+  }
+  // Check each weekend's Sunday too. A Saturday can fall in the previous month.
+  const locked=[...assignments,...gaps].flatMap(row=>{
+    const date=row.satDate||row.date;
+    return row.type==='wk'||row.kind==='wk' ? [date,row.sunDate||addDays(date,1)] : [date];
+  }).find(isMonthLocked);
+  const box=document.getElementById('aa-box');
+  // Freshly compute the same deterministic plan, including slot capacity, physician
+  // eligibility, site/specialty rules and any gaps that may have been filled since.
+  const fresh=locked?null:_drAutoPlan();
+  const restoring=_isRestoring; _isRestoring=true;
+  try{ S.aaPreview=[]; } finally { _isRestoring=restoring; }
+  document.getElementById('aa-apply').style.display='none';
+  if(locked){
+    _canEditDate(locked);
+    box.innerHTML=`<div class="note nw">Nothing was applied. ${escHtml(locked.slice(0,7))} is locked.</div>`;
+    return;
+  }
+  if(JSON.stringify(fresh.preview)!==JSON.stringify(assignments)||JSON.stringify(fresh.gapPosts)!==JSON.stringify(gaps)){
+    box.innerHTML=`<div class="note nw">0 shifts applied. ${assignments.length} skipped because the schedule, eligibility, or requested slots changed. Run Preview again.</div>`;
+    return;
+  }
+  for(const a of assignments){
+    if(a.type==='wk')
       S.weekendCalls.push({id:S.nextId++,physId:a.physId,satDate:a.satDate||a.date,sunDate:a.sunDate||addDays(a.satDate||a.date,1),sub:a.sub,site:a.site,ctype:'Primary',wshift:a.wshift||'day',notes:'Auto'});
     else
       S.drShifts.push({id:S.nextId++,physId:a.physId,date:a.date,shift:a.shift,site:a.site,sub:a.sub,notes:a.notes||'Auto',autoHome:!!a.autoHome,slotLabel:a.slotLabel||''});
-  });
-  triggerSave();
-  // Same bug fix as applyIRShiftAA: push the full refresh fan-out
-  // so the calendar, dashboard, FTE monitor, fairness scoreboard,
-  // and unfilled-slots tab all reflect the new state on subsequent
-  // apply runs. Without this, the second-and-later applies looked
-  // like they did nothing on the calendar.
-  const _posted=(typeof _aaPostGaps==='function')?_aaPostGaps(_gapPosts):0;
-  if(typeof _afterMutation === 'function') _afterMutation();
-  const skipped=toApply.length-applied;
-  document.getElementById('aa-box').innerHTML=`<div class="note ${skipped?'nw':'ns'}">${applied} shifts applied.${_gapPosts.length?' '+_posted+' uncovered shifts posted to the Shift Market.':''}${skipped?' '+skipped+' skipped after eligibility changed. Run Preview again.':''}</div>`;
-  S.aaPreview=[];document.getElementById('aa-apply').style.display='none';
+  }
+  const posted=_aaPostGaps(gaps);
+  if(assignments.length&&!posted) triggerSave(); // _aaPostGaps saves both changes when it adds a posting
+  if(assignments.length||posted) _afterMutation();
+  box.innerHTML=`<div class="note ns">${assignments.length} shift${assignments.length===1?'':'s'} applied.${gaps.length?` ${gaps.length} gap${gaps.length===1?'':'s'} with nobody eligible: ${posted} open shift${posted===1?'':'s'} posted to the Shift Market${posted<gaps.length?` (${gaps.length-posted} already there)`:''}.`:''}</div>`;
 }
 
 /* @JS_DR_ASSIGN_END */
@@ -46218,7 +46224,7 @@ function _aaTakeGapPlan(current){
 // slot beyond the unclaimed posts already there for that Saturday, subspecialty and Day / Swing.
 function _aaOpenShiftsToPost(posts){
   const out=[], have=(S.openShifts||[]);
-  const wkLeft={};
+  const wkLeft={}, homeLeft={};
   (posts||[]).forEach(g=>{
     if(g.kind==='wk'){
       const k=g.date+'|'+(g.sub||'')+'|'+g.wshift;
@@ -46226,6 +46232,13 @@ function _aaOpenShiftsToPost(posts){
         &&(o.wshift||(o.notes==='Swing shift'?'swing':'day'))===g.wshift).length;
       if(wkLeft[k]>0){ wkLeft[k]--; return; }
       out.push({date:g.date,shiftType:'Weekend Call',sub:g.sub||'',site:'At Home / Remote',group:'DR',claimedBy:null,wshift:g.wshift,notes:g.wshift==='swing'?'Swing shift':'Day shift'});
+      return;
+    }
+    if(g.kind==='home'){
+      const key=g.date+'|'+g.site;
+      if(homeLeft[key]===undefined) homeLeft[key]=have.filter(o=>!o.claimedBy&&o.date===g.date&&o.site===g.site&&o.shiftType===g.shiftType).length;
+      if(homeLeft[key]>0){ homeLeft[key]--; return; }
+      out.push({date:g.date,shiftType:g.shiftType,sub:'',site:g.site,group:'DR',claimedBy:null,notes:''});
       return;
     }
     const dup=o=>o.date===g.date&&o.site===g.site&&o.shiftType===g.shiftType&&(!g.targetSub||o.sub===g.targetSub);
@@ -51259,6 +51272,7 @@ function _scanUnfilled(opts){
     const fromISO = cells[0]?.date || '';
     const toISO = cells[cells.length-1]?.date || '';
     const _irPlan = _holIRSlotPlan();
+    const drDates = new Map();
     (S.holidayDefs||[]).forEach(h => {
       // rs-v144 — IR holiday call nobody holds. The section below reads h.group, which a definition does not
       // have, so only DR was ever checked — and the IR call categories above skip holiday days and holiday
@@ -51274,54 +51288,36 @@ function _scanUnfilled(opts){
           dow: parseDateLocal(inWin[0]).getDay(),
           shift: 'holiday: ' + (h.name||'?'),
           detail: o.kind === 'partial'
-            ? `IR ${o.pool} · ${pname(o.physId)} holds ${_holFmtDates(o.held)} only — nobody is on holiday call for ${when}`
+            ? `IR ${o.pool} · ${pname(o.physId)} holds ${_holFmtDates(o.held)} only — ${o.slots>1?'a required position is open':'nobody is on holiday call'} for ${when}`
             : o.kind === 'idle'
-            ? `IR ${o.pool} · ${pname(o.physId)} holds ${when} but has no IR FTE or call FTE now — nobody is on holiday call`
-            : `IR ${o.pool} · ${when} — nobody holds it${o.slots > 1 ? ` (${o.open} of ${o.slots} slots open)` : ''}`,
+            ? `IR ${o.pool} · ${pname(o.physId)} holds ${when} but has no IR FTE or call FTE now — ${o.slots>1?'a required position is open':'nobody is on holiday call'}`
+            : `IR ${o.pool} · ${when} — ${o.slots>1?`${o.open} of ${o.slots} slots open`:'nobody holds it'}`,
           group: o.pool, slotIndex: 0, dates: o.dates.slice(),
         });
       });
-      (h.dates||[]).forEach(date => {
-        if(fromISO && date < fromISO) return;
-        if(toISO && date > toISO) return;
-        // Each holiday-def + date pair should have at least one phys
-        // assigned for its group (DR or IR-N or IR-S).
-        const targetGroup = h.group || 'DR';
-        if(grp && grp !== targetGroup && grp !== 'DR') return;
-        // Weekend-parity mode: DR demand comes from the per-sub Day/Swing
-        // Holiday Call Needs, counted per slot (distinct assignees).
-        if(targetGroup === 'DR' && typeof _holNeedsActive === 'function' && _holNeedsActive()){
-          Object.entries(_holNeedsFor()).forEach(([sub, n]) => {
-            ['day','swing'].forEach(wshift => {
-              const need = _wkndNeedCount(n, wshift);
-              if(!need) return;
-              const have = new Set((S.holidays||[]).filter(a =>
-                a.date === date && a.name === h.name && (a.group||'') === 'DR'
-                && (a.sub||'') === sub && ((a.wshift||'day') === wshift)
-              ).map(a => a.physId)).size;
-              for(let i = have; i < need; i++){
-                out.push({
-                  cat: 'holiday', date, site: '',
-                  dow: parseDateLocal(date).getDay(),
-                  shift: `holiday: ${h.name||'?'} (${wshift})`,
-                  detail: (sub||'General') + ' · DR', group: 'DR', slotIndex: i,
-                });
-              }
-            });
-          });
-          return;
-        }
-        const have = (S.holidays||[]).some(a =>
-          a.date === date && a.name === h.name && (a.group||'') === targetGroup
-        );
-        if(have) return;
-        out.push({
-          cat: 'holiday', date, site: '',
-          dow: parseDateLocal(date).getDay(),
-          shift: 'holiday: ' + (h.name||'?'),
-          detail: targetGroup, group: targetGroup, slotIndex: 0,
-        });
+      if(grp && grp!=='DR') return;
+      (h.dates||[]).forEach(date=>{
+        if((fromISO && date<fromISO)||(toISO && date>toISO)) return;
+        if(!drDates.has(date)) drDates.set(date,[]);
+        drDates.get(date).push(h);
       });
+    });
+    drDates.forEach((defs,date)=>{
+      const held=[..._holDRDateHolders(defs,date).values()];
+      const names=[...new Set(defs.map(h=>h.name||'?'))].join(' / ');
+      const add=(need,have,detail,shift)=>{
+        for(let i=have;i<need;i++) out.push({cat:'holiday',date,site:'',dow:parseDateLocal(date).getDay(),
+          shift:'holiday: '+names+shift,detail,group:'DR',slotIndex:i});
+      };
+      if(_holNeedsActive()){
+        for(const [sub,n] of Object.entries(_holNeedsFor())){
+          for(const ws of ['day','swing']){
+            add(_wkndNeedCount(n,ws),held.filter(x=>x.sub===sub&&x.wshift===ws).length,(sub||'General')+' · DR',' ('+ws+')');
+          }
+        }
+      } else {
+        add(Math.max(...defs.map(h=>+h.drSlots||0)),held.length,'DR','');
+      }
     });
   }
   // Sort by date asc, then category, then site.
@@ -54337,6 +54333,18 @@ function _holGoAssignments(){
     if(typeof holTab==='function') holTab('assignments');
   }catch(_){}
 }
+// A holiday IR call is one pool-wide slot (Fri–Mon on its Friday). Each
+// physician covers at most one required position, across every holiday on it.
+function _holIRDateHolders(defs,group,date,plan){
+  const slot=_holIRCallSlot(date);
+  const entry=plan.get(group+'|'+slot.callType+'|'+slot.callDate);
+  const held=new Set((entry?.holders||[]).filter(x=>x.call||_irCallPhys(_physById(x.physId))).map(x=>x.physId));
+  for(const def of defs){
+    for(const x of _holPoolHolders(def,'IR-'+group)) if(x.history) held.add(x.physId);
+  }
+  return held;
+}
+
 // IR holiday call of a definition that nobody holds — for Unfilled Slots (rs-v144). One entry per pool the
 // holiday gives a slot (_irHolSlotsFor) that has fewer holders than slots, and one per holder of only part of
 // the block whose missing days nobody else holds:
@@ -54352,34 +54360,52 @@ function _holOpenIRCall(def, plan){
   getIRGroups().forEach(g=>{
     const slots=_irHolSlotsFor(def,g);
     if(!(slots>0)) return;
-    const pool='IR-'+g, hs=_holPoolHolders(def,pool), open=slots-hs.length;
-    // rs-v145: a slot counts as held only when somebody is (or can be put) on its call (s.manned)
-    const manned=d=>{ const sl=_holIRCallSlot(d), s=plan.get(g+'|'+sl.callType+'|'+sl.callDate); return !!(s&&s.manned); };
-    if(open>0){
-      if(hs.length) out.push({pool:g, kind:'open', dates:block, block, open, slots});
-      else {
-        // rs-v146: a day on a call slot that a physician with no IR FTE holds through another holiday is said once —
-        // by that holiday's 'idle' line below ("… has no IR FTE or call FTE now") — not twice (also "nobody holds it")
-        const idleSaid=d=>{ const sl=_holIRCallSlot(d), s=plan.get(g+'|'+sl.callType+'|'+sl.callDate);
-          return !!(s&&!s.manned&&s.holders.some(x=>x.rows.some(r=>{ const o=(S.holidayDefs||[]).find(q=>q&&q.name===r.name&&+q.year===+r.year);
-            return !!o&&_irHolSlotsFor(o,g)>0&&_holBlockDates(o).includes(r.date); }))); };
-        const bare=block.filter(d=>!manned(d)&&!idleSaid(d));
-        if(bare.length) out.push({pool:g, kind:'open', dates:bare, block, open, slots});
-      }
+    const hs=_holPoolHolders(def,'IR-'+g);
+    const remaining=new Map();
+    const slotOn=date=>{
+      const sl=_holIRCallSlot(date);
+      return plan.get(g+'|'+sl.callType+'|'+sl.callDate);
+    };
+    for(const date of block){
+      remaining.set(date, Math.max(0,slots-_holIRDateHolders([def],g,date,plan).size));
     }
-    hs.filter(x=>x.partial).forEach(x=>{
-      // rs-v145: a day they lack on a call slot they are on through a day they hold (Sun of a Thu + Sat holder:
-      // the Fri→Mon record) has them on holiday call — not "nobody"
-      const mine=new Set(x.dates.map(d=>{ const sl=_holIRCallSlot(d); return sl.callType+'|'+sl.callDate; }));
-      const miss=x.missing.filter(d=>{ const sl=_holIRCallSlot(d); return !(mine.has(sl.callType+'|'+sl.callDate)&&manned(d))&&_holDateOpen(def,pool,d,x.physId); });
-      if(miss.length) out.push({pool:g, kind:'partial', dates:miss, block, physId:x.physId, held:x.dates});
-    });
-    // rs-v145: a holder nobody can put on the call (no IR FTE, no call-FTE rows, no call there) — their days are
-    // on nobody's call
+    // Explain each vacant position once per date. A named partial or idle
+    // holder accounts for one position, with any other openings still reported.
+    const take=date=>{
+      const n=remaining.get(date);
+      if(!n) return false;
+      remaining.set(date,n-1);
+      return true;
+    };
     hs.filter(x=>!x.history).forEach(x=>{
-      const idle=x.dates.filter(d=>!manned(d));
-      if(idle.length) out.push({pool:g, kind:'idle', dates:idle, block, physId:x.physId, held:x.dates});
+      const idle=x.dates.filter(date=>{
+        const holder=slotOn(date)?.holders.find(q=>q.physId===x.physId);
+        return (!holder||(!holder.call&&!_irCallPhys(_physById(x.physId))))&&take(date);
+      });
+      if(idle.length) out.push({pool:g,kind:'idle',dates:idle,block,physId:x.physId,held:x.dates,slots});
     });
+    hs.filter(x=>x.partial).forEach(x=>{
+      const miss=x.missing.filter(date=>
+        !slotOn(date)?.holders.some(q=>q.physId===x.physId&&(q.call||_irCallPhys(_physById(q.physId))))&&take(date));
+      if(miss.length) out.push({pool:g,kind:'partial',dates:miss,block,physId:x.physId,held:x.dates,slots});
+    });
+    const byCount=new Map();
+    for(const [date,missing] of remaining){
+      if(!missing) continue;
+      // Another holiday's idle holder already explains one vacancy on this same call.
+      const elsewhere=new Set();
+      if(!hs.length){
+        (slotOn(date)?.holders||[]).forEach(x=>{
+          if(x.call||_irCallPhys(_physById(x.physId))) return;
+          if(x.rows.some(r=>(S.holidayDefs||[]).some(d=>d!==def&&d.name===r.name&&+d.year===+r.year&&_irHolSlotsFor(d,g)>0&&_holBlockDates(d).includes(r.date)))) elsewhere.add(x.physId);
+        });
+      }
+      const n=Math.max(0,missing-elsewhere.size);
+      if(!n) continue;
+      if(!byCount.has(n)) byCount.set(n,[]);
+      byCount.get(n).push(date);
+    }
+    byCount.forEach((dates,open)=>out.push({pool:g,kind:'open',dates,block,open,slots}));
   });
   return out;
 }
@@ -54407,6 +54433,14 @@ function _holOpenDRCall(year){
   });
   return out.sort((a,b)=>a.dates[0]<b.dates[0]?-1:a.dates[0]>b.dates[0]?1:0);
 }
+function _holDRDateHolders(defs,date){
+  const hs=new Map();
+  defs.forEach(def=>_holPoolHolders(def,'DR').forEach(x=>{
+    if((x.history||x.dates.includes(date))&&!hs.has(x.physId)) hs.set(x.physId,{sub:x.sub||'', wshift:x.wshift||'day'});
+  }));
+  return hs;
+}
+
 // Holiday call on ONE date, pool by pool (rs-v144) — what the dashboard coverage banner and the Monthly
 // Coverage Report Card judge a holiday date by, the way the Holiday Call page defines it:
 //   null — no definition holds the date (a regular day);
@@ -54422,10 +54456,7 @@ function _holDateCoverage(date, plan){
   if(!defs.length) return null;
   const open=[]; let pools=0;
   // ── DR ──
-  const hs=new Map();   // physId → { sub, wshift } of a holder of this date
-  defs.forEach(def=>_holPoolHolders(def,'DR').forEach(x=>{
-    if((x.history||x.dates.includes(date))&&!hs.has(x.physId)) hs.set(x.physId,{sub:x.sub||'', wshift:x.wshift||'day'});
-  }));
+  const hs=_holDRDateHolders(defs,date);
   let need=0, miss=0;
   if(typeof _holNeedsActive==='function'&&_holNeedsActive()){
     const held=[...hs.values()];
@@ -54440,15 +54471,13 @@ function _holDateCoverage(date, plan){
   if(need>0){ pools++; if(miss>0) open.push({pool:'DR', label:'DR', open:miss, need}); }
   // ── IR, each group the holiday gives a slot ──
   plan=plan||_holIRSlotPlan();
-  const irOpen=defs.flatMap(d=>_holOpenIRCall(d,plan)).filter(o=>o.dates.includes(date));
   getIRGroups().forEach(g=>{
     const mine=defs.filter(d=>_irHolSlotsFor(d,g)>0);
     if(!mine.length) return;
     pools++;
     const slots=Math.max(...mine.map(d=>_irHolSlotsFor(d,g)));
-    let n=0;
-    irOpen.forEach(o=>{ if(o.pool===g) n=Math.max(n, o.kind==='partial'?1:(o.open||1)); });
-    if(n>0) open.push({pool:'IR-'+g, label:'IR '+g, open:Math.min(n,slots), need:slots});
+    const missing=slots-_holIRDateHolders(mine,g,date,plan).size;
+    if(missing>0) open.push({pool:'IR-'+g,label:'IR '+g,open:missing,need:slots});
   });
   return {date, defs, names:[...new Set(defs.map(d=>d.name||'Holiday'))], pools, open};
 }
