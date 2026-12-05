@@ -34,8 +34,8 @@ Apply the reviewed pending migrations from that same checkout with
 When it is still pending and unapproved, leave that file out of a disposable
 release checkout before the linked dry run and push. The app continues to
 use full saves. After the approved schema changes, deploy `admin-ops`,
-`send-notification` and the complete `widget-data` directory, including
-`projection.ts`. Then publish the tested web package from `_site/`. Owners of
+`send-notification`, `pacs-ingest`, and the complete `widget-data` directory
+including `projection.ts`. Then publish the tested web package from `_site/`. Owners of
 older pending shift transfers that lack an exact assignment must verify the
 intended shift and resubmit the request.
 
