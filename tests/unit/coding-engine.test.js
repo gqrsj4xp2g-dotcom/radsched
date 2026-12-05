@@ -105,3 +105,53 @@ test("global vascular studies use the indicator-6 technical allowance", () => {
   assert.equal(globalScore(exam).reimbursement.total, 272.68);
   assert.equal(score(exam).reimbursement.total, score(exam).reimbursement.naive);
 });
+
+test("score completed acquisitions using their own contrast and side", () => {
+  for (const text of [
+    "CT head without IV contrast; MRI brain with IV contrast",
+    "MRI brain with IV contrast and CT head without IV contrast",
+    "CT head without IV contrast.\nEXAM: MRI brain with IV contrast"
+  ]) assert.deepEqual(activeCodes("EXAM: " + text).sort(), ["70450", "70552"]);
+  const lines = score("EXAM: MRI right shoulder without IV contrast and MRI left knee without IV contrast").lines;
+  const side = code => Array.from(lines.find(l => l.code === code).modifiers, m => m.code);
+  assert.deepEqual(side("73221"), ["26", "RT"]);
+  assert.deepEqual(side("73721"), ["26", "LT"]);
+  assert.deepEqual(activeCodes("EXAM: CT abdomen and pelvis with oral contrast only. No IV contrast."), ["74176"]);
+  assert.deepEqual(activeCodes("EXAM: CT abdomen and pelvis with oral and IV contrast."), ["74177"]);
+});
+
+test("a performed protocol takes precedence over an order or canceled procedure", () => {
+  assert.deepEqual(activeCodes("EXAM: Liver biopsy.\nTECHNIQUE: Patient declined before the procedure began. No biopsy or needle placement was performed."), []);
+  assert.deepEqual(activeCodes("EXAM: Liver biopsy.\nTECHNIQUE: A core biopsy was obtained."), ["47000"]);
+  assert.deepEqual(activeCodes("EXAM: MRI brain with and without IV contrast.\nTECHNIQUE: Noncontrast images only. Patient declined contrast; no postcontrast imaging was obtained."), ["70551"]);
+  assert.deepEqual(activeCodes("EXAM: CT abdomen and pelvis without IV contrast.\nTECHNIQUE: Liver biopsy was not performed."), ["74176"]);
+});
+
+test("interventional procedure, level, and guidance are explicit", () => {
+  for (const [text, code] of [
+    ["Fluoroscopic retrieval of an IVC filter. The pre-existing filter was removed intact. No new filter was placed.", "37193"],
+    ["IVC filter placement. The new filter was deployed in the infrarenal IVC.", "37191"],
+    ["Fluoroscopic exchange of existing right nephrostomy catheter through the existing tract.", "50435"],
+    ["New percutaneous right nephrostomy catheter placement.", "50432"],
+    ["Therapeutic paracentesis performed by landmarks without imaging guidance.", "49082"],
+    ["Ultrasound-guided therapeutic paracentesis.", "49083"],
+    ["Thoracentesis performed by landmarks without imaging guidance.", "32554"],
+    ["Ultrasound-guided thoracentesis.", "32555"],
+    ["Percutaneous vertebroplasty at L2 without balloon or cavity creation.", "22511"],
+    ["Balloon kyphoplasty at L2.", "22514"],
+    ["Balloon kyphoplasty at T8.", "22513"],
+    ["Percutaneous vertebroplasty at T8.", "22510"]
+  ]) assert.deepEqual(activeCodes("PROCEDURE: " + text), [code], text);
+  for (const text of ["IVC filter.", "Nephrostomy catheter.", "Thoracentesis.", "Paracentesis.", "Vertebral augmentation."]) {
+    assert.deepEqual(activeCodes("PROCEDURE: " + text), [], text);
+    assert.ok(score("PROCEDURE: " + text).review_reasons.length, text);
+  }
+});
+
+test("separate exam headings retain their own performed protocol and uncertainty",()=>{
+  const text="EXAM: MRI brain with and without IV contrast.\nTECHNIQUE: Noncontrast images only. Patient declined contrast.\nEXAM: CT chest with IV contrast.";
+  assert.deepEqual(activeCodes(text).sort(),["70551","71260"]);
+  assert.deepEqual(activeCodes("EXAM: Liver biopsy.\nTECHNIQUE: Liver biopsy was not performed."),[]);
+  assert.ok(score("EXAM: Liver biopsy.\nTECHNIQUE: Procedure was aborted after needle placement.").review_reasons.length);
+  assert.deepEqual(activeCodes("EXAM: CT head without IV contrast and MRI knee without IV contrast.\nTECHNIQUE: A separate liver biopsy was performed.").sort(),["47000","70450","73721"]);
+});

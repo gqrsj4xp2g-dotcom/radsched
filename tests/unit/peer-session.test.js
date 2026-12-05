@@ -32,7 +32,7 @@ function client() {
   };
   const context = vm.createContext({
     CU: { id: 'user', role: 'superuser', practiceId: 'home' }, _ROW_ID: 'active',
-    _rsReadGeneration: 0, _rsReportsChannel: null, _rsPollTimer: null, _rsRtDebounce: null, _wrvuSummaryGen: 0,
+    _rsReadGeneration: 0, _rsCodingReviewRequest: 0, _rsCodingReview:null, _rsScoreCursor:null, _rsReportsChannel: null, _rsPollTimer: null, _rsRtDebounce: null, _wrvuSummaryGen: 0,
     _RS_REPORTS: [], _RS_REPORTS_STATE: 'ready', _RS_REPORTS_AT: 0, _PR_REVIEWS: [], _PR_AT: 0,
     _prPriors: new Map(), _prScorecard: new Map(), _prScorecardLoading: new Set(),
     _prAdminSummary: new Map(), _prAdminSummaryLoading: new Set(),
