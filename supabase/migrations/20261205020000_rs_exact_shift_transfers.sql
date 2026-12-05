@@ -321,7 +321,7 @@ as $$
 declare
   v_blob jsonb; v_caller_pid integer; v_is_admin boolean;
   v_offer jsonb; v_current record; v_oidx int; v_kind text; v_shiftid bigint; v_from integer;
-  v_arr text; v_sidx int; v_sdate text; v_snotes text; 
+  v_arr text; v_sidx int; v_sdate text; v_snotes text;
   v_now text := to_char(now() at time zone 'utc','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
 begin
   if p_practice is null or p_offer_id is null or p_claimer_pid is null then return jsonb_build_object('ok',false,'error','bad args'); end if;
