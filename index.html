@@ -29502,6 +29502,16 @@ function _countUnread(type,id){
 
 
 /* ─── SWAPS ─── */
+function _transferAssignmentLabel(a){
+  if(!a) return '';
+  const kind = a.kind==='dr'?'DR':a.kind==='ir'?'IR':a.kind==='irc'?'IR call':'Weekend call';
+  const slot = a.kind==='irc' ? a.callType : a.kind==='wk' ? a.wshift : a.shift;
+  const start = a.covDay || a.date || a.satDate || '';
+  const end = a.kind==='irc' && a.callType==='weekend' && start ? addDays(start,3) :
+    !a.covDay && a.kind==='wk' && a.sunDate!==start ? a.sunDate : '';
+  const hours = a.covFrom && a.covTo ? a.covFrom+'–'+a.covTo : '';
+  return [kind, slot, end ? start+'–'+end : start, hours, a.site, a.slotLabel, a.sub, a.ctype].filter(Boolean).join(' · ');
+}
 function renderSwaps(){
   // Migration Phase 3: union the owner-RLS rs_swap_requests table into
   // S.swapRequests (once per practice; re-renders only if rows were added).
@@ -29526,13 +29536,15 @@ function renderSwaps(){
       <div style="display:flex;justify-content:space-between;align-items:flex-start">
         <div>
           <div class="fw7">${pnameHtml(s.fromPhysId)} → ${pnameHtml(s.toPhysId)}</div>
-          <div style="font-size:11px;color:var(--txt2)">${escHtml(s.date||'')} · ${escHtml(s.shiftType||'Shift')}</div>
+          <div style="font-size:11px;color:var(--txt2)">${escHtml(s.offeredAssignment?_transferAssignmentLabel(s.offeredAssignment):[s.date,s.shiftType].filter(Boolean).join(' · '))}</div>
+          ${s.returnAssignment?'<div class="muted-xs">In return: '+escHtml(_transferAssignmentLabel(s.returnAssignment))+'</div>':''}
+          ${status==='pending'&&!s.offeredAssignment?'<div class="muted-xs">Older request. Deny and resubmit with the exact shifts.</div>':''}
           ${s.reason?`<div style="font-size:11px;color:var(--txt3);margin-top:2px">${escHtml(String(s.reason))}</div>`:''}
         </div>
         <span class="tag ${cls}">${escHtml(String(status))}</span>
       </div>
       ${_isAdminOrSU()&&status==='pending'?`<div style="margin-top:8px;display:flex;gap:6px">
-        <button class="bsm bg" onclick="resolveSwap(${+s.id||0},'approved')">Approve</button>
+        <button class="bsm bg" ${!s.offeredAssignment?'disabled':''} onclick="resolveSwap(${+s.id||0},'approved')">Approve</button>
         <button class="bsm br" onclick="resolveSwap(${+s.id||0},'denied')">Deny</button>
       </div>`:''}
     </div>`;
@@ -29556,78 +29568,49 @@ async function resolveSwap(id,status){
   if(!_adminOnly('resolve swap'))return;
   const s=(S.swapRequests||[]).find(x=>x.id===id);if(!s)return;
   if(s.status===status){renderSwaps();return;} // idempotent
-  // #17 canonical cutover: commit the status to rs_swap_requests FIRST (via the
-  // role-admin rs_resolve_swap RPC — the table's own admin RLS branch needs
-  // AAL2, which not every admin has). Only reassign shifts after it sticks.
   const _sbRs=(typeof _initAuthClient==='function')?_initAuthClient():null;
-  if(!_sbRs){ if(typeof _toast==='function') _toast('Not connected — try again.','err'); return; }
+  if(!_sbRs){ _toast('Not connected — try again.','err'); return; }
   if(status==='approved'){
-    // AUDIT FIX (2026-07 deep dive): both legs move, all four assignment
-    // collections are covered, and vacation/site-restriction conflicts are
-    // surfaced for an explicit admin override before anything is reassigned.
-    // The reassignment itself now happens SERVER-SIDE inside rs_resolve_swap
-    // (same transaction as the status commit).
-    // Rule checks: warn (don't hard-block) so the admin can consciously override.
-    const onVac=(pid,d)=>(S.vacations||[]).some(v=>v.physId===pid&&v.start<=d&&v.end>=d);
-    const siteOf=(pid,d)=>{
-      const hit=(S.drShifts||[]).find(x=>x.physId===pid&&x.date===d)||(S.irShifts||[]).find(x=>x.physId===pid&&x.date===d);
-      return hit?hit.site||'':'';
-    };
-    const siteAllowed=(pid,site)=>{
-      if(!site) return true;
-      const p=(S.physicians||[]).find(x=>x.id===pid);
-      const as=p&&Array.isArray(p.allowedSites)?p.allowedSites:[];
-      return !as.length||as.includes(site);   // empty allowlist = all sites
-    };
-    const conflicts=[];
-    if(onVac(s.toPhysId,s.date)) conflicts.push(`${pname(s.toPhysId)} is on vacation on ${s.date}`);
-    const fwdSite=siteOf(s.fromPhysId,s.date)||s.site||'';
-    if(!siteAllowed(s.toPhysId,fwdSite)) conflicts.push(`${pname(s.toPhysId)} is not allowed at ${fwdSite}`);
-    if(s.theirDate){
-      if(onVac(s.fromPhysId,s.theirDate)) conflicts.push(`${pname(s.fromPhysId)} is on vacation on ${s.theirDate}`);
-      const backSite=siteOf(s.toPhysId,s.theirDate);
-      if(!siteAllowed(s.fromPhysId,backSite)) conflicts.push(`${pname(s.fromPhysId)} is not allowed at ${backSite}`);
+    if(!s.offeredAssignment || (s.theirDate&&!s.returnAssignment)){
+      _toast('Deny this older request and ask the requester to select the exact assignments again.','warn'); return;
     }
-    // Settings maximum for IR call (rs-v128): the calls that move with the date.
-    const _irOn=(pid,d,wk)=>(S.irCalls||[]).filter(c=>c.physId===pid&&c.date===d&&(c.callType==='weekend')===wk&&!_isHolidaySyncedCall(c)).length;
-    const _maxWarn=(toPid,fromPid,d,backDate)=>{
-      const tp=(S.physicians||[]).find(x=>x.id===toPid); if(!tp||!d) return;
-      [false,true].forEach(wk=>{
-        const gain=_irOn(fromPid,d,wk); if(!gain) return;
-        const yr=d.slice(0,4), kind=wk?'weekend':'daily';
-        const lose=(backDate&&backDate.slice(0,4)===yr)?_irOn(toPid,backDate,wk):0;
-        const max=_irCallMaxYear(tp,kind,yr), after=_irCallYearCount(toPid,kind,yr)+gain-lose;
-        if(isFinite(max)&&(_cfteRowsOf(tp)?_callFteYear(tp,yr):(tp.irFte||0)*_physYearFraction(tp,yr))>0&&after>max) conflicts.push(`${pname(toPid)} would have ${after} IR ${wk?'weekend':'weekday'} calls in ${yr} (maximum ${max})`);
-      });
+    const conflicts=[];
+    const checkLeg=(to, incoming, outgoing)=>{
+      if(!incoming) return;
+      const start=incoming.date;
+      const end=incoming.covDay ? start : incoming.sunDate || (incoming.kind==='irc'&&incoming.callType==='weekend'?addDays(start,3):start);
+      if((S.vacations||[]).some(v=>v.physId===to&&v.start<=end&&(v.end||v.start)>=start))
+        conflicts.push(pname(to)+' has vacation during '+_transferAssignmentLabel(incoming));
+      const p=(S.physicians||[]).find(x=>x.id===to);
+      if(incoming.site && p?.allowedSites?.length && !p.allowedSites.includes(incoming.site))
+        conflicts.push(pname(to)+' is not allowed at '+incoming.site);
+      if(!p || incoming.kind!=='irc') return;
+      const yr=start.slice(0,4), kind=incoming.callType==='weekend'?'weekend':'daily';
+      const lose=outgoing?.kind==='irc'&&outgoing.callType===incoming.callType&&outgoing.date.slice(0,4)===yr?1:0;
+      const max=_irCallMaxYear(p,kind,yr), after=_irCallYearCount(to,kind,yr)+1-lose;
+      if(isFinite(max)&&(_cfteRowsOf(p)?_callFteYear(p,yr):(p.irFte||0)*_physYearFraction(p,yr))>0&&after>max)
+        conflicts.push(pname(to)+' would have '+after+' IR '+kind+' calls in '+yr+' (maximum '+max+')');
     };
-    _maxWarn(s.toPhysId,s.fromPhysId,s.date,s.theirDate);
-    if(s.theirDate) _maxWarn(s.fromPhysId,s.toPhysId,s.theirDate,s.date);
+    checkLeg(s.toPhysId,s.offeredAssignment,s.returnAssignment);
+    checkLeg(s.fromPhysId,s.returnAssignment,s.offeredAssignment);
     if(conflicts.length){
       const ok=confirm(`Approving this swap conflicts with scheduling rules:\n\n• ${conflicts.join('\n• ')}\n\nApprove anyway?`);
       if(!ok) return;
     }
-    // ATOMIC APPROVE (review fix): rs_resolve_swap now commits the status AND
-    // reassigns both legs' shifts server-side in ONE transaction — the table
-    // and the schedule can no longer diverge (previously the shift moves rode
-    // a separate client blob push that could fail or die with the tab).
-    let _rr;
-    try{ _rr=await _sbRs.rpc('rs_resolve_swap',{p_practice:_rsPracticeId(), p_client_id:id, p_status:status}); }
-    catch(e){ if(typeof _toast==='function') _toast('Resolve failed: '+(e&&e.message||e),'err'); return; }
-    if(_rr.error || !_rr.data || _rr.data.ok!==true){ if(typeof _toast==='function') _toast('Could not resolve: '+((_rr.data&&_rr.data.error)||(_rr.error&&_rr.error.message)||'failed'),'err'); return; }
-    const moved=+(_rr.data.moved||0), movedBack=+(_rr.data.movedBack||0);
-    if(!moved){
-      alert(`No shift found for ${pname(s.fromPhysId)} on ${s.date}. The swap request was approved but no shift was reassigned. It may have already been modified.`);
-    } else if(s.theirDate&&!movedBack){
-      alert(`Return leg incomplete: no shift found for ${pname(s.toPhysId)} on ${s.theirDate}. Only the ${s.date} leg was reassigned — review the calendar.`);
-    }
-    // Pull the authoritative post-approve schedule (the server mutated the blob).
+  }
+  let result;
+  try{ result=await _sbRs.rpc('rs_resolve_swap',{p_practice:_rsPracticeId(),p_client_id:id,p_status:status}); }
+  catch(e){ _toast('Resolve failed: '+(e?.message||e),'err'); return; }
+  if(result.error || result.data?.ok!==true || result.data.status!==status){
+    _toast('Could not resolve: '+(result.data?.error||result.error?.message||'unable to verify status'),'warn');
+    return;
+  }
+  if(status==='approved'){
     try{ const d=await _pullFromSupabase(); if(d) _applyRemoteData(d); }catch(_){}
-  } else {
-    // Deny / other: table status commit only — nothing in the blob changes.
-    let _rr;
-    try{ _rr=await _sbRs.rpc('rs_resolve_swap',{p_practice:_rsPracticeId(), p_client_id:id, p_status:status}); }
-    catch(e){ if(typeof _toast==='function') _toast('Resolve failed: '+(e&&e.message||e),'err'); return; }
-    if(_rr.error || !_rr.data || _rr.data.ok!==true){ if(typeof _toast==='function') _toast('Could not resolve: '+((_rr.data&&_rr.data.error)||(_rr.error&&_rr.error.message)||'failed'),'err'); return; }
+    if(result.data.moved!==1 || result.data.movedBack!==(s.returnAssignment?1:0)){
+      _toast('The server could not confirm the requested transfers. Review the current assignments.','warn');
+      try{ await _migLoadSwaps(true); renderSwaps(); }catch(_){} return;
+    }
   }
   s.status=status;   // optimistic cache update (rs_resolve_swap wrote the canonical row)
   // Force-refresh the swaps cache from the canonical table — the optimistic
@@ -29646,7 +29629,8 @@ async function resolveSwap(id,status){
   // ── Notifications: tell both parties the outcome ──
   const resolver = CU?.first ? `${CU.first} ${CU.last||''}`.trim() : 'Admin';
   const verdict  = status==='approved' ? 'APPROVED' : status==='denied' ? 'DENIED' : status;
-  const notifBody = `Your swap request for ${s.date} has been ${verdict.toLowerCase()} by ${resolver}.` +
+  const notifBody = `Your swap request for ${s.offeredAssignment?_transferAssignmentLabel(s.offeredAssignment):s.date} has been ${verdict.toLowerCase()} by ${resolver}.` +
+    (s.returnAssignment?'\nIn return: '+_transferAssignmentLabel(s.returnAssignment):'') +
     (s.reason?`\n\nOriginal note: ${s.reason}`:'') +
     `\n\nSee RadScheduler → Shift Swaps for details.`;
   // Notify both physicians. resolveSwap is synchronous (callers don't
@@ -31549,18 +31533,13 @@ function populateSwapColleagues(){
 function _physShiftOptionsFor(physId, date){
   if(!physId || !date) return [];
   const opts = [];
-  (S.drShifts||[]).filter(s => s.physId===physId && s.date===date).forEach(s => {
-    opts.push({key:`dr:${s.id}`, label:`DR ${s.shift||''} @ ${s.site||'(TBD)'}${s.sub?' ('+s.sub+')':''}`});
-  });
-  (S.irShifts||[]).filter(s => s.physId===physId && s.date===date).forEach(s => {
-    opts.push({key:`ir:${s.id}`, label:`IR ${s.shift||'1st'} @ ${s.site||'(TBD)'}${s.sub?' ('+s.sub+')':''}`});
-  });
-  (S.irCalls||[]).filter(c => c.physId===physId && c.date===date).forEach(c => {
-    opts.push({key:`irc:${c.id}`, label:`IR Call ${c.callType||'daily'} @ ${c.site||'(TBD)'}`});
-  });
-  (S.weekendCalls||[]).filter(w => w.physId===physId && (w.satDate===date || w.sunDate===date || w.date===date)).forEach(w => {
-    opts.push({key:`wk:${w.id}`, label:`Weekend Call ${w.satDate||w.date}${w.sub?' — '+w.sub:''}`});
-  });
+  for(const [kind,rows] of [['dr',S.drShifts],['ir',S.irShifts],['irc',S.irCalls],['wk',S.weekendCalls]]){
+    for(const row of rows||[]){
+      const dates=row.covDay?[row.covDay]:[row.date,row.satDate,row.sunDate];
+      if(row.physId!==physId||!dates.includes(date)) continue;
+      opts.push({key:kind+':'+row.id,label:_transferAssignmentLabel({...row,kind})});
+    }
+  }
   return opts;
 }
 
@@ -31598,19 +31577,7 @@ function loadListableShifts(){
   const el=document.getElementById('sl-shift'); if(!el) return;
   if(!date||!CU?.physId){el.innerHTML='<option value="">Select a shift...</option>';return;}
   const myId = CU.physId;
-  const options = [];
-  (S.drShifts||[]).filter(s=>s.physId===myId&&s.date===date).forEach(s=>{
-    options.push({key:`dr:${s.id}`, label:`DR ${s.shift} @ ${s.site||'(TBD)'}${s.sub?' ('+s.sub+')':''}`});
-  });
-  (S.irShifts||[]).filter(s=>s.physId===myId&&s.date===date).forEach(s=>{
-    options.push({key:`ir:${s.id}`, label:`IR ${s.shift||'1st'} @ ${s.site||'(TBD)'}${s.sub?' ('+s.sub+')':''}`});
-  });
-  (S.irCalls||[]).filter(c=>c.physId===myId&&c.date===date).forEach(c=>{
-    options.push({key:`irc:${c.id}`, label:`IR Call ${c.callType||'daily'} @ ${c.site||'(TBD)'}`});
-  });
-  (S.weekendCalls||[]).filter(w=>w.physId===myId&&(w.satDate===date||w.sunDate===date||w.date===date)).forEach(w=>{
-    options.push({key:`wk:${w.id}`, label:`Weekend Call ${w.satDate||w.date} — ${w.sub||''}`});
-  });
+  const options = _physShiftOptionsFor(myId, date);
   el.innerHTML = options.length
     ? '<option value="">Select a shift...</option>' +
       options.map(o=>`<option value="${o.key}">${escHtml(o.label)}</option>`).join('')
@@ -31677,10 +31644,7 @@ function listingsTab(t, el){
 }
 
 function _listingShiftLabel(l){
-  const s = l.shift || {};
-  const kindLabel = s.kind==='dr'?'DR Shift':s.kind==='ir'?'IR Shift':s.kind==='irc'?'IR Call':s.kind==='wk'?'Weekend Call':s.kind;
-  const detail = [s.shift, s.site, s.sub].filter(Boolean).join(' · ');
-  return `<strong>${escHtml(kindLabel)}</strong> on <strong>${escHtml(s.date||'')}</strong>${detail?' — '+escHtml(detail):''}`;
+  return '<strong>'+escHtml(_transferAssignmentLabel(l.assignment || l.shift))+'</strong>';
 }
 
 // Marketplace: listings posted by OTHER physicians that are still open
@@ -31791,8 +31755,10 @@ async function requestClaim(listingId){
     const _me=(S.physicians||[]).find(x=>x.id===CU.physId);
     if(_me && !_confirmIrCallMax(_me, l.shift.callType==='weekend'?'weekend':'daily', l.shift.date)) return;
   }
-  const message = (prompt(`Add a note to ${pname(l.sellerPhysId)} (optional):`, '')||'').trim();
-  if(message===null) return;
+  if(!l.assignment){ _toast('Ask the seller to relist this older listing with the current coverage.','warn'); return; }
+  const note = prompt(`Add a note to ${pname(l.sellerPhysId)} (optional):`, '');
+  if(note===null) return;
+  const message=note.trim();
   // Commit SERVER-SIDE (rs_request_listing_claim): claimantPhysId pinned to the
   // caller. Client no longer writes blob. Notify the seller after.
   const _sb=(typeof _initAuthClient==='function')?_initAuthClient():null;
@@ -31808,9 +31774,9 @@ async function requestClaim(listingId){
     physId: l.sellerPhysId,
     subject: `${claimantName} wants to claim your shift (${l.shift.date})`,
     body: `${claimantName} has requested to claim the shift you listed for sale:\n\n` +
-          `${l.shift.kind?.toUpperCase()} shift on ${l.shift.date}${l.shift.site?' at '+l.shift.site:''}${l.shift.shift?' ('+l.shift.shift+')':''}\n` +
+          _transferAssignmentLabel(l.assignment)+'\n' +
           (message?`\nTheir note: ${message}\n`:'') +
-          `\nYou now have ${l.claims.length} claim${l.claims.length>1?'s':''} to choose from. Review and pick one in RadScheduler → Shift Swaps → 🏷 For Sale → 👤 My Listings.`
+          `\nReview the claims in RadScheduler → Shift Swaps → 🏷 For Sale → 👤 My Listings.`
   });
   renderListingsMarket();
   renderListingsMine();
@@ -31823,9 +31789,10 @@ async function acceptClaim(listingId, claimId){
   if(!l){alert('Listing not found.');return;}
   if(l.sellerPhysId !== CU?.physId){alert('Only the seller can accept claims on this listing.');return;}
   if(l.status!=='open'){_toast('This listing is no longer open.','warn');return;}
+  if(!l.assignment){ _toast('Cancel this older listing and relist the current shift.','warn'); return; }
   const claim = (l.claims||[]).find(c=>c.id===claimId);
   if(!claim){alert('Claim not found.');return;}
-  if(!confirm(`Accept ${pname(claim.claimantPhysId)}'s claim?\n\nThis will reassign your shift on ${l.shift.date} to them, decline all other claims, and notify everyone involved.`)) return;
+  if(!confirm(`Accept ${pname(claim.claimantPhysId)}'s claim?\n\nThis will reassign ${_transferAssignmentLabel(l.assignment)} to them, decline all other claims, and notify everyone involved.`)) return;
 
   // Commit SERVER-SIDE (rs_accept_listing_claim): reassigns the shift (dr/ir/irc/
   // wk) and, for a daily IR call, moves the auto-paired day shift to the
@@ -31842,29 +31809,23 @@ async function acceptClaim(listingId, claimId){
     try{ const d=await _pullFromSupabase(); if(d) _applyRemoteData(d); }catch(_){}
     return;
   }
-  if(_res.data.reassigned!==true) _toast('Listing completed, but the underlying shift was not reassigned (it may have changed).','warn');
   try{ const d=await _pullFromSupabase(); if(d) _applyRemoteData(d); }catch(_){}
-
-  // Notify the accepted claimant
-  const sellerName = CU?.first ? `${CU.first} ${CU.last||''}`.trim() : 'The seller';
+  const accepted=_res.data;
+  if(accepted.reassigned!==true || !accepted.assignment || accepted.claimantPid!==claim.claimantPhysId){
+    _toast('The server could not confirm the assignment. Review the current schedule.','warn');
+    renderListingsMine(); renderListingsMarket(); return;
+  }
+  const details=_transferAssignmentLabel(accepted.assignment);
+  const sellerName=CU?.first ? `${CU.first} ${CU.last||''}`.trim() : 'The seller';
   _notify('shiftAssign',{
-    physId: claim.claimantPhysId,
-    subject: `✓ Your claim was accepted — ${l.shift.date}`,
-    body: `${sellerName} accepted your claim on their listed shift:\n\n` +
-          `${l.shift.kind?.toUpperCase()} shift on ${l.shift.date}${l.shift.site?' at '+l.shift.site:''}${l.shift.shift?' ('+l.shift.shift+')':''}\n\n` +
-          `The shift is now yours. View in RadScheduler → My Schedule.`
+    physId: accepted.claimantPid,
+    subject: 'Your claim was accepted — '+accepted.assignment.date,
+    body: sellerName+' assigned you '+details+'. View it in My Schedule.'
   });
-  // Notify all other claimants that they were not selected
-  const others = (l.claims||[]).filter(c => c.id !== claim.id);
-  others.forEach(c => {
-    _notify('swapRes',{
-      physId: c.claimantPhysId,
-      subject: `Shift claim not selected — ${l.shift.date}`,
-      body: `${sellerName} chose another colleague's claim on the shift you requested:\n\n` +
-            `${l.shift.kind?.toUpperCase()} shift on ${l.shift.date}${l.shift.site?' at '+l.shift.site:''}\n\n` +
-            `Keep an eye on the marketplace — more shifts may be listed in the future.`
-    });
-  });
+  for(const physId of accepted.others||[]){
+    _notify('swapRes',{physId,subject:'Shift claim not selected — '+accepted.assignment.date,
+      body:sellerName+' accepted another claim for '+details+'.'});
+  }
 
   // Refresh related UI
   renderListingsMine();
@@ -31927,7 +31888,7 @@ function suggestSwapPartners(kind, shiftId, limit){
   if(!arr) return [];
   const sh = arr.find(x => x.id === +shiftId);
   if(!sh) return [];
-  const date = sh.date || sh.satDate;
+  const date = sh.covDay || sh.date || sh.satDate;
   if(!date) return [];
   // FTE category requirement.
   const requireDR = (kind === 'dr' || kind === 'wk');
@@ -31939,7 +31900,7 @@ function suggestSwapPartners(kind, shiftId, limit){
   const inRange = (d) => d && d >= today && (!horizon || d <= horizon);
   (S.drShifts || []).forEach(s => { if(s.physId && inRange(s.date)){ fwd[s.physId] = (fwd[s.physId] || 0) + 1; } });
   (S.irCalls  || []).forEach(c => { if(c.physId && inRange(c.date)){ fwd[c.physId] = (fwd[c.physId] || 0) + 1; } });
-  (S.weekendCalls || []).forEach(w => { const d = w.satDate || w.date; if(w.physId && inRange(d)){ fwd[w.physId] = (fwd[w.physId] || 0) + 1; } });
+  (S.weekendCalls || []).forEach(w => { const d = w.covDay || w.satDate || w.date; if(w.physId && inRange(d)){ fwd[w.physId] = (fwd[w.physId] || 0) + 1; } });
   // Eligibility check per candidate.
   const candidates = [];
   (S.physicians || []).forEach(p => {
@@ -31978,21 +31939,13 @@ function openSwapSuggestModal(){
   const today = (typeof fmtDate === 'function') ? fmtDate(new Date()) : _todayLocalISO();
   // Collect my upcoming shifts (next 30 days).
   const myShifts = [];
-  (S.drShifts || []).forEach(s => {
-    if(s.physId === CU.physId && s.date >= today && s.shift !== 'Home' && !s.autoHome){
-      myShifts.push({ kind: 'dr', id: s.id, date: s.date, label: `${s.shift} @ ${s.site || '—'}` });
+  for(const [kind,rows] of [['dr',S.drShifts],['ir',S.irShifts],['irc',S.irCalls],['wk',S.weekendCalls]]){
+    for(const row of rows||[]){
+      const date=row.covDay||row.date||row.satDate;
+      if(row.physId!==CU.physId || !date || date<today || row.shift==='Home' || row.autoHome) continue;
+      myShifts.push({kind,id:row.id,date,label:_transferAssignmentLabel({...row,kind})});
     }
-  });
-  (S.irCalls || []).forEach(c => {
-    if(c.physId === CU.physId && c.date >= today){
-      myShifts.push({ kind: 'irc', id: c.id, date: c.date, label: `IR ${c.callType||'daily'} call` });
-    }
-  });
-  (S.weekendCalls || []).forEach(w => {
-    if(w.physId === CU.physId && (w.satDate || w.date) >= today){
-      myShifts.push({ kind: 'wk', id: w.id, date: w.satDate || w.date, label: 'Weekend Call' });
-    }
-  });
+  }
   myShifts.sort((a, b) => a.date.localeCompare(b.date));
   const upcoming = myShifts.filter(s => s.date <= addDays(today, 30));
   if(!upcoming.length){
@@ -32004,7 +31957,7 @@ function openSwapSuggestModal(){
     <div style="border:1px solid var(--bdr);border-radius:var(--rl);padding:10px 12px;margin-bottom:8px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div>
-          <div style="font-weight:600;font-size:13px">${escHtml(s.date)} — ${escHtml(s.label)}</div>
+          <div style="font-weight:600;font-size:13px">${escHtml(s.label)}</div>
           <div style="font-size:11px;color:var(--rs-ink-3)" id="ssm-status-${s.kind}-${s.id}">Click <em>See partners</em> to find candidates.</div>
         </div>
         <button class="bsm" onclick="_ssmShowPartners('${s.kind}', ${s.id})">See partners →</button>
@@ -32052,8 +32005,6 @@ async function _ssmInitiateSwap(kind, shiftId, toPhysId){
   const arrFor = (k) => k==='dr' ? S.drShifts : k==='ir' ? S.irShifts : k==='irc' ? S.irCalls : k==='wk' ? S.weekendCalls : null;
   const sh = arrFor(kind)?.find(x => x.id === +shiftId);
   if(!sh){ alert('Shift not found.'); return; }
-  const dateOf = (s) => s.date || s.satDate || '';
-  const labelOf = (s) => s.callType ? `IR Call (${s.callType})` : (s.satDate || s.sunDate ? 'Weekend Call' : (s.shift || 'Shift'));
   // Commit SERVER-SIDE (rs_create_swap_request pins fromPhysId + verifies the
   // offered shift is the caller's). Blob write / nextId removed.
   const _sb=(typeof _initAuthClient==='function')?_initAuthClient():null;
@@ -32067,11 +32018,11 @@ async function _ssmInitiateSwap(kind, shiftId, toPhysId){
   try{ await _migLoadSwaps(true); }catch(_){}
   if(typeof _afterMutation === 'function') _afterMutation();
   // Notify the target physician so they see it on their dashboard.
-  if(typeof _notify === 'function'){
+  if(typeof _notify === 'function' && _res.data.swap?.offeredAssignment){
     _notify('swapReq', {
       physId: toPhysId,
-      subject: `Swap request — ${dateOf(sh)}`,
-      body: `${CU.first || ''} ${CU.last || ''} requested you cover their ${labelOf(sh)} on ${dateOf(sh)}.`,
+      subject: `Swap request — ${_res.data.swap.date}`,
+      body: `${CU.first || ''} ${CU.last || ''} requested you cover ${_transferAssignmentLabel(_res.data.swap.offeredAssignment)}.`,
     });
   }
   if(typeof _toast === 'function') _toast('Swap request sent.', 'ok');
@@ -32086,28 +32037,6 @@ async function submitSwapRequest(){
   const message=document.getElementById('sw-msg')?.value.trim()||'';
   if(!myKey){_toast('Select your shift first.', 'err');return;}
   if(!toId){_toast('Select a colleague.', 'err');return;}
-  // Parse keyed shift values: format is "kind:id" (dr|ir|irc|wk).
-  // Lookup helper to resolve the actual shift row across all four collections.
-  const resolveShift = (key) => {
-    if(!key) return null;
-    const [kind, idStr] = key.split(':');
-    const id = +idStr;
-    if(kind==='dr')  return S.drShifts.find(x=>x.id===id);
-    if(kind==='ir')  return S.irShifts.find(x=>x.id===id);
-    if(kind==='irc') return S.irCalls.find(x=>x.id===id);
-    if(kind==='wk')  return S.weekendCalls.find(x=>x.id===id);
-    return null;
-  };
-  const myShift = resolveShift(myKey);
-  const theirShift = resolveShift(theirKey);
-  // For weekend calls, the date lives on satDate; use that for display
-  const dateOf = s => s ? (s.date || s.satDate || '') : '';
-  const shiftLabelOf = s => {
-    if(!s) return '';
-    if(s.callType) return `IR Call (${s.callType})`;
-    if(s.satDate || s.sunDate) return 'Weekend Call';
-    return s.shift || 'Shift';
-  };
   const [_myKind] = myKey.split(':');
   const [_theirKind, _theirIdStr] = (theirKey||'').split(':');
   // Commit SERVER-SIDE (rs_create_swap_request pins fromPhysId + verifies the
@@ -32122,14 +32051,12 @@ async function submitSwapRequest(){
   try{ await _migLoadSwaps(true); }catch(_){}
   // Notify the target physician
   const fromName = CU?.first ? `${CU.first} ${CU.last||''}`.trim() : 'A colleague';
-  const mDate = dateOf(myShift) || '(date tbd)';
-  const tDate = dateOf(theirShift) || '(date tbd)';
-  _notify('swapReq',{
+  const request=_res.data.swap;
+  if(request?.offeredAssignment) _notify('swapReq',{
     physId:toId,
     subject:`Shift swap requested by ${fromName}`,
-    body:`${fromName} is requesting a shift swap with you:\n\n` +
-      `Their shift: ${mDate} — ${shiftLabelOf(myShift)} at ${myShift?.site||''}\n` +
-      `Your shift: ${tDate} — ${shiftLabelOf(theirShift)} at ${theirShift?.site||''}\n` +
+    body:`${fromName} is requesting coverage for ${_transferAssignmentLabel(request.offeredAssignment)}.\n` +
+      (request.returnAssignment?'In return: '+_transferAssignmentLabel(request.returnAssignment)+'\n':'') +
       (message?('\nMessage: '+message+'\n'):'') +
       `\nReview and respond in RadScheduler → Shift Swaps.`
   });
@@ -35483,7 +35410,7 @@ async function _migLoadSwaps(force){
     const sb = (typeof _initAuthClient === 'function') ? _initAuthClient() : null;
     if(!sb) return false;   // transient — retry on next call
     const { data, error } = await sb.from('rs_swap_requests')
-      .select('client_id, from_phys_id, to_phys_id, shift_date, their_date, shift_type, site, reason, status, ts, viewed_at, viewed_by')
+      .select('client_id, from_phys_id, to_phys_id, shift_date, their_date, shift_type, site, reason, status, ts, viewed_at, viewed_by, offered_assignment, return_assignment')
       .eq('practice_id', pid)
       .order('client_id', { ascending: true });
     if(error || !Array.isArray(data)) return false;   // transient — retry
@@ -35493,6 +35420,7 @@ async function _migLoadSwaps(force){
       .map(r => ({ id: r.client_id, fromPhysId: r.from_phys_id, toPhysId: r.to_phys_id,
         date: r.shift_date || '', theirDate: r.their_date || '', shiftType: r.shift_type || '',
         site: r.site || '', reason: r.reason || '', status: r.status || 'pending', ts: r.ts || '',
+        offeredAssignment: r.offered_assignment || null, returnAssignment: r.return_assignment || null,
         viewedAt: r.viewed_at || null, viewedBy: r.viewed_by || null }));
     const changed = JSON.stringify(rows) !== JSON.stringify(S.swapRequests || []);
     if(changed){
@@ -56741,6 +56669,9 @@ async function claimOfferedShift(offerId, claimerPhysId){
     return;
   }
   const offer = S.shiftOffers.find(o => o.id === offerId);
+  if(offer && !offer.assignment){
+    _toast('Ask the offerer to withdraw and repost this older shift with its current coverage.','warn'); return;
+  }
   if(!offer || offer.claimedBy || offer.cancelled){
     if(typeof _toast === 'function') _toast('That offer is no longer available.', 'warn');
     if(typeof _afterMutation === 'function') _afterMutation();
