@@ -6703,10 +6703,22 @@ Once set, ask me anything about your schedule!</div>
       </div>
 
       <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:10px;font-size:11px;color:var(--txt3)">
+        <label>National fee schedule
+          <select id="coding-year" onchange="codingSetConfig('year')">
+            <option value="">Select a year</option><option value="2026" selected>2026</option><option value="2025">2025 historical</option>
+          </select>
+        </label>
+        <label>Date of service <input type="date" id="coding-service-date" onchange="codingSetConfig('date')"></label>
+        <label>2026 conversion factor
+          <select id="coding-qp" onchange="codingSetConfig()">
+            <option value="nonQP">Non-QP estimate</option><option value="qp">Qualifying APM participant</option>
+          </select>
+        </label>
         <label style="display:flex;align-items:center;gap:6px">Billing posture
           <select id="coding-posture" onchange="codingSetConfig()" style="font-size:11px;padding:2px 5px;border:1px solid var(--bdr);border-radius:4px;background:var(--bg);color:var(--txt)">
             <option value="professional">Professional (−26)</option>
             <option value="global">Global (own equipment)</option>
+            <option value="technical">Technical component (TC)</option>
           </select>
         </label>
         <label style="display:flex;align-items:center;gap:6px">Place of service
@@ -6739,7 +6751,7 @@ Once set, ask me anything about your schedule!</div>
         </div>
         <div style="font-size:10.5px;color:var(--txt3);margin-top:8px;line-height:1.5">
           National GPCI = 1.000. <span id="coding-posture-caption"></span> Conversion factor: $<span id="coding-cf"></span>.
-          CMS CY2025 national estimate (RVU25D, October 2025). For other service years or localities, verify the applicable fee schedule.
+          <span id="coding-fee-caption"></span> National benchmark before locality adjustments. Verify payer and locality before billing.
         </div>
       </div>
 
@@ -6758,7 +6770,7 @@ Once set, ask me anything about your schedule!</div>
 
   <!-- ── Radiology fee & RVU reference (all CMS CY2025 codes) ─────────────── -->
   <div class="card" style="margin-top:16px">
-    <div class="card-title">Radiology fee &amp; RVU reference <span style="font-weight:400;color:var(--txt3);font-size:11px">— CMS CY2025 MPFS, 960 payable codes. Estimate only; validate before billing.</span></div>
+    <div class="card-title">Radiology fee &amp; RVU reference <span style="font-weight:400;color:var(--txt3);font-size:11px"><span id="rvuref-profile"></span></span></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0 10px">
       <input id="rvuref-q" type="search" placeholder="Search code or description — e.g. 74177, MRA, thrombectomy, DEXA" oninput="rvurefSearch()" style="flex:1;min-width:240px;font-size:12px;padding:6px 9px;border:1px solid var(--bdr);border-radius:6px;background:var(--bg);color:var(--txt)">
       <span id="rvuref-count" class="muted-xs"></span>
@@ -7095,14 +7107,17 @@ window.RVU_REFERENCE = [
 
 ];
 (function(){
-  var CF = 32.3465;
-  var REF = window.RVU_REFERENCE;
-  function m(v){ return v>0 ? "$"+v.toFixed(2) : "\u2014"; }
   function esc(s){ return (s||"").replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
-  var STAT={A:"",C:"carrier",R:"restricted",T:"if sole svc"};
+  var STAT={A:"",B:"bundled",C:"contractor-priced",R:"restricted",T:"only payable if the same provider has no other payable PFS service that day"};
   window.rvurefSearch = function(){
     var qEl = document.getElementById("rvuref-q"); if(!qEl) return;
+    if(!window.codingFeeProfile) return;
+    var profile=window.codingFeeProfile();
+    var CF=profile.cf;
+    var caption=document.getElementById("rvuref-profile");
+    if(caption) caption.textContent=profile.label+" · national benchmark";
     var q = qEl.value.trim().toLowerCase();
+    var REF=window.codingFeeCatalog;
     var rows = REF;
     if(q){
       // any-of aliases: a query token matches if the row contains the token OR any alias
@@ -7121,20 +7136,20 @@ window.RVU_REFERENCE = [
     }
     var cap = 300, shown = rows.slice(0,cap);
     var cEl = document.getElementById("rvuref-count");
-    if(cEl) cEl.textContent = rows.length + " match" + (rows.length===1?"":"es") + (rows.length>cap?" (showing "+cap+")":"");
+    if(cEl) cEl.textContent = !rows.length ? "No matching code in this catalog." : rows.length + " match" + (rows.length===1?"":"es") + (rows.length>cap?" (showing "+cap+")":"");
     var body = shown.map(function(r){
-      var code=r[0],desc=r[1],cat=r[2],work=r[3],nf=r[4],f=r[5],pc=r[6],tc=r[7],pctc=r[8],st=r[9];
-      var carrier = (st==="C") || (nf===0 && f===0);
-      var prof = carrier ? "\u2014" : ((pctc===1) ? m(pc*CF) : "\u2014");
-      var nfD = carrier ? "carrier" : m(nf*CF);
-      var fD  = carrier ? "carrier" : m(f*CF);
-      var stTag = (st!=="A") ? '<span style="font-size:9.5px;color:var(--txt3)"> '+esc(STAT[st]||st)+'</span>' : '';
+      var code=r[0],desc=r[1],cat=r[2];
+      var rate=profile.lookup(code);
+      var value=v=>v==null || !CF ? "—" : "$"+(v*CF).toFixed(2);
+      var work=rate?.work, prof=value(rate?.pc), tech=value(rate?.tc), nfD=value(rate?.nf), fD=value(rate?.f);
+      var st=rate?.status;
+      var stTag=(!rate || st!=="A") ? '<span class="txt3"> '+esc(rate ? (STAT[st]||st||"unpriced") : "unavailable")+'</span>' : '';
       return '<tr style="border-bottom:1px solid var(--bdr)">'
         + '<td style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-weight:700;color:var(--blue);padding:3px 8px;white-space:nowrap">'+esc(code)+'</td>'
         + '<td style="padding:3px 8px">'+esc(desc)+stTag+'</td>'
         + '<td style="padding:3px 8px;color:var(--txt3);font-size:10.5px;white-space:nowrap">'+esc(cat)+'</td>'
-        + '<td class="td-num">'+(work||"\u2014")+'</td>'
-        + '<td class="td-num">'+prof+'</td>'
+        + '<td class="td-num">'+(work==null?"—":work)+'</td>'
+        + '<td class="td-num">'+prof+'</td><td class="td-num">'+tech+'</td>'
         + '<td class="td-num">'+nfD+'</td>'
         + '<td class="td-num">'+fD+'</td></tr>';
     }).join("");
@@ -7142,7 +7157,7 @@ window.RVU_REFERENCE = [
     if(res) res.innerHTML = '<table style="width:100%;border-collapse:collapse;font-size:11px">'
       + '<thead><tr style="text-align:left;color:var(--txt3);font-size:10px;text-transform:uppercase;letter-spacing:.04em;border-bottom:1px solid var(--bdr);position:sticky;top:0;background:var(--bg)">'
       + '<th style="padding:5px 8px">Code</th><th style="padding:5px 8px">Description</th><th style="padding:5px 8px">Category</th>'
-      + '<th class="td-num">wRVU</th><th class="td-num" title="Professional component (-26)">\u221226</th>'
+      + '<th class="td-num">wRVU</th><th class="td-num" title="Professional component (office)">−26</th><th class="td-num" title="Technical component (office)">TC</th>'
       + '<th class="td-num" title="Non-facility / office global">Non-fac</th><th class="td-num" title="Facility (hospital) global">Facility</th>'
       + '</tr></thead><tbody>'+body+'</tbody></table>';
   };
@@ -7163,10 +7178,1003 @@ window.RVU_REFERENCE = [
   window.__codingEngineLoaded = true;
 
   /* ─── reference data (subset of the seed YAMLs) ─────────────────────── */
+// CMS RVU26A–RVU26D. Generated by tools/import-cms-rvu.py.
+// National GPCI 1.000. Site-specific NA, unavailable and contractor-priced amounts are null.
+// Source and release hashes are pinned by the generator. Row layout: work, nf, f, pc, pcf, tc, tcf, pctc, mult, bilat, status, pcStatus, tcStatus
+(() => {
+  const october = {
+    "10004":[0.78,1.59,1.1,null,null,null,null,0,0,0,"A",null,null],
+    "10005":[1.42,3.96,1.87,null,null,null,null,0,2,0,"A",null,null],
+    "10006":[0.98,1.8,1.29,null,null,null,null,0,0,0,"A",null,null],
+    "10007":[1.76,10.31,2.4,null,null,null,null,0,2,0,"A",null,null],
+    "10008":[1.15,4.23,1.41,null,null,null,null,0,0,0,"A",null,null],
+    "10009":[2.2,12.35,2.79,null,null,null,null,0,2,0,"A",null,null],
+    "10010":[1.61,7.04,1.97,null,null,null,null,0,0,0,"A",null,null],
+    "10011":[null,null,null,null,null,null,null,0,2,0,"C",null,null],
+    "10012":[null,null,null,null,null,null,null,0,0,0,"C",null,null],
+    "10021":[1,3.02,1.38,null,null,null,null,0,2,0,"A",null,null],
+    "10030":[2.68,18.59,3.54,null,null,null,null,9,2,9,"A",null,null],
+    "10035":[1.66,10.34,2.13,null,null,null,null,0,2,1,"A",null,null],
+    "10036":[0.83,8.7,1.1,null,null,null,null,0,0,0,"A",null,null],
+    "19081":[3.21,14.32,4.14,null,null,null,null,0,2,1,"A",null,null],
+    "19082":[1.61,10.88,2.08,null,null,null,null,0,0,0,"A",null,null],
+    "19083":[3.02,14.24,3.91,null,null,null,null,0,2,1,"A",null,null],
+    "19084":[1.51,10.7,1.95,null,null,null,null,0,0,0,"A",null,null],
+    "19085":[3.55,21.52,4.53,null,null,null,null,0,2,1,"A",null,null],
+    "19086":[1.77,16.56,2.26,null,null,null,null,0,0,0,"A",null,null],
+    "19100":[1.24,4.89,1.85,null,null,null,null,0,2,1,"A",null,null],
+    "19101":[3.15,10.49,6.48,null,null,null,null,0,2,1,"A",null,null],
+    "19105":[3.6,75.92,5.8,null,null,null,null,0,2,1,"A",null,null],
+    "19110":[4.33,16,10.65,null,null,null,null,0,2,1,"A",null,null],
+    "19112":[3.71,15.14,9.91,null,null,null,null,0,2,1,"A",null,null],
+    "19120":[5.77,17.16,12.21,null,null,null,null,0,2,1,"A",null,null],
+    "19125":[6.52,19.01,13.55,null,null,null,null,0,2,1,"A",null,null],
+    "19126":[2.86,null,4.31,null,null,null,null,0,0,0,"A",null,null],
+    "19281":[1.95,7.03,2.49,null,null,null,null,0,2,1,"A",null,null],
+    "19282":[0.98,4.93,1.24,null,null,null,null,0,0,0,"A",null,null],
+    "19283":[1.95,7.49,2.52,null,null,null,null,0,2,1,"A",null,null],
+    "19284":[0.98,5.44,1.27,null,null,null,null,0,0,0,"A",null,null],
+    "19285":[1.66,10.49,2.15,null,null,null,null,0,2,1,"A",null,null],
+    "19286":[0.83,8.58,1.08,null,null,null,null,0,0,0,"A",null,null],
+    "19287":[2.49,17.94,3.17,null,null,null,null,0,2,1,"A",null,null],
+    "19288":[1.25,13.68,1.6,null,null,null,null,0,0,0,"A",null,null],
+    "19294":[2.93,null,4.43,null,null,null,null,0,0,0,"A",null,null],
+    "19296":[3.54,119.56,5.8,null,null,null,null,0,2,1,"A",null,null],
+    "19297":[1.68,null,2.49,null,null,null,null,0,0,0,"A",null,null],
+    "19298":[5.61,25.49,7.89,null,null,null,null,0,2,1,"A",null,null],
+    "20220":[1.61,6.68,2.29,null,null,null,null,0,2,0,"A",null,null],
+    "20225":[2.39,10.92,3.39,null,null,null,null,0,2,0,"A",null,null],
+    "20240":[2.54,null,3.79,null,null,null,null,0,2,0,"A",null,null],
+    "20245":[5.85,null,9.08,null,null,null,null,0,2,0,"A",null,null],
+    "20250":[5.06,null,11.6,null,null,null,null,0,2,0,"A",null,null],
+    "20251":[5.58,null,12.61,null,null,null,null,0,2,0,"A",null,null],
+    "20600":[0.64,1.68,0.94,null,null,null,null,0,2,1,"A",null,null],
+    "20604":[0.87,2.61,1.19,null,null,null,null,0,2,1,"A",null,null],
+    "20605":[0.66,1.71,0.96,null,null,null,null,0,2,1,"A",null,null],
+    "20606":[0.98,2.82,1.34,null,null,null,null,0,2,1,"A",null,null],
+    "20610":[0.77,2.06,1.19,null,null,null,null,0,2,1,"A",null,null],
+    "20611":[1.07,3.12,1.5,null,null,null,null,0,2,1,"A",null,null],
+    "20612":[0.68,2.03,1.1,null,null,null,null,0,2,0,"A",null,null],
+    "20615":[2.27,7.47,4.32,null,null,null,null,0,2,0,"A",null,null],
+    "22510":[7.7,52.79,11.47,null,null,null,null,0,2,0,"A",null,null],
+    "22511":[7.15,53.11,10.82,null,null,null,null,0,2,0,"A",null,null],
+    "22512":[3.9,22.15,5.43,null,null,null,null,0,0,0,"A",null,null],
+    "22513":[8.43,173.68,13.58,null,null,null,null,0,2,0,"A",null,null],
+    "22514":[7.79,173.82,12.7,null,null,null,null,0,2,0,"A",null,null],
+    "22515":[3.9,89.15,5.66,null,null,null,null,0,0,0,"A",null,null],
+    "32408":[3.1,24.08,3.91,null,null,null,null,0,2,0,"A",null,null],
+    "32550":[3.82,23.46,5.43,null,null,null,null,0,0,0,"A",null,null],
+    "32551":[2.96,null,4.28,null,null,null,null,0,2,1,"A",null,null],
+    "32552":[2.47,5.71,4.42,null,null,null,null,0,2,0,"A",null,null],
+    "32553":[3.46,14.71,4.55,null,null,null,null,0,2,0,"A",null,null],
+    "32554":[1.77,7.8,2.37,null,null,null,null,0,2,1,"A",null,null],
+    "32555":[2.21,9.31,2.81,null,null,null,null,0,2,1,"A",null,null],
+    "32556":[2.44,25.18,3.35,null,null,null,null,0,2,1,"A",null,null],
+    "32557":[3.04,19.4,3.87,null,null,null,null,0,2,1,"A",null,null],
+    "36002":[1.91,4.53,2.75,null,null,null,null,0,2,1,"A",null,null],
+    "36005":[0.93,7.32,1.25,null,null,null,null,0,2,1,"A",null,null],
+    "36010":[2.13,15.34,2.85,null,null,null,null,0,2,1,"A",null,null],
+    "36011":[3.06,23.41,4.09,null,null,null,null,0,2,1,"A",null,null],
+    "36012":[3.42,24.2,4.6,null,null,null,null,0,2,1,"A",null,null],
+    "36013":[2.46,23.21,3.36,null,null,null,null,0,2,0,"A",null,null],
+    "36014":[2.94,22.48,3.91,null,null,null,null,0,2,1,"A",null,null],
+    "36015":[3.42,23.78,4.46,null,null,null,null,0,2,1,"A",null,null],
+    "36100":[2.94,15.45,4.01,null,null,null,null,0,2,1,"A",null,null],
+    "36140":[1.72,14.96,2.36,null,null,null,null,0,2,0,"A",null,null],
+    "36160":[2.46,16.33,3.2,null,null,null,null,0,2,0,"A",null,null],
+    "36200":[2.7,16.96,3.68,null,null,null,null,0,2,1,"A",null,null],
+    "36215":[4.07,31.86,5.63,null,null,null,null,0,2,0,"A",null,null],
+    "36216":[5.14,32.35,7.29,null,null,null,null,0,2,0,"A",null,null],
+    "36217":[6.13,59.16,9.03,null,null,null,null,0,2,0,"A",null,null],
+    "36218":[0.98,6.88,1.39,null,null,null,null,0,0,0,"A",null,null],
+    "36221":[3.82,28.53,5.33,null,null,null,null,0,2,2,"A",null,null],
+    "36222":[5.15,37.71,7.56,null,null,null,null,0,2,1,"A",null,null],
+    "36223":[5.61,57.35,8.9,null,null,null,null,0,2,1,"A",null,null],
+    "36224":[6.09,70.37,9.94,null,null,null,null,0,2,1,"A",null,null],
+    "36225":[5.61,53.66,8.81,null,null,null,null,0,2,1,"A",null,null],
+    "36226":[6.09,68.44,9.86,null,null,null,null,0,2,1,"A",null,null],
+    "36227":[2.04,8.19,3.24,null,null,null,null,0,0,1,"A",null,null],
+    "36228":[4.14,46.14,6.73,null,null,null,null,0,0,1,"A",null,null],
+    "36245":[4.53,35.89,6.2,null,null,null,null,0,2,1,"A",null,null],
+    "36246":[4.89,23.89,6.63,null,null,null,null,0,2,1,"A",null,null],
+    "36247":[5.89,40.6,7.75,null,null,null,null,0,2,1,"A",null,null],
+    "36248":[0.98,3.36,1.24,null,null,null,null,0,0,0,"A",null,null],
+    "36251":[4.97,36.71,6.72,null,null,null,null,0,2,0,"A",null,null],
+    "36252":[6.57,40.22,9.27,null,null,null,null,0,2,2,"A",null,null],
+    "36253":[7.12,56.81,9.13,null,null,null,null,0,2,0,"A",null,null],
+    "36254":[7.7,57.18,10.85,null,null,null,null,0,2,2,"A",null,null],
+    "36260":[9.66,null,18.96,null,null,null,null,0,2,0,"A",null,null],
+    "36261":[5.49,null,12.2,null,null,null,null,0,2,0,"A",null,null],
+    "36262":[4.01,null,9.47,null,null,null,null,0,2,0,"A",null,null],
+    "36299":[null,null,null,null,null,null,null,0,2,0,"C",null,null],
+    "36400":[0.37,0.82,0.47,null,null,null,null,0,2,0,"A",null,null],
+    "36405":[0.3,0.72,0.38,null,null,null,null,0,2,0,"A",null,null],
+    "36406":[0.18,0.55,0.23,null,null,null,null,0,2,0,"A",null,null],
+    "36410":[0.18,0.57,0.24,null,null,null,null,0,2,0,"A",null,null],
+    "36420":[0.98,null,1.38,null,null,null,null,0,2,0,"A",null,null],
+    "36425":[0.74,null,0.99,null,null,null,null,0,2,0,"A",null,null],
+    "36430":[0,1.42,null,null,null,null,null,5,0,0,"A",null,null],
+    "36440":[1,null,1.26,null,null,null,null,0,2,0,"A",null,null],
+    "36450":[3.41,null,4.31,null,null,null,null,0,2,0,"A",null,null],
+    "36455":[2.37,null,3.42,null,null,null,null,0,2,0,"A",null,null],
+    "36456":[1.95,null,2.46,null,null,null,null,0,2,0,"A",null,null],
+    "36460":[6.42,null,8.91,null,null,null,null,0,2,0,"A",null,null],
+    "36465":[2.29,38.52,3.16,null,null,null,null,0,2,1,"A",null,null],
+    "36466":[2.93,40.09,3.99,null,null,null,null,0,2,1,"A",null,null],
+    "36468":[null,null,null,null,null,null,null,0,2,0,"R",null,null],
+    "36470":[0.73,3.62,1.01,null,null,null,null,0,2,1,"A",null,null],
+    "36471":[1.46,6.14,2,null,null,null,null,0,2,1,"A",null,null],
+    "36473":[3.41,35.15,4.74,null,null,null,null,0,2,1,"A",null,null],
+    "36474":[1.71,7.2,2.34,null,null,null,null,0,0,1,"A",null,null],
+    "36475":[5.17,31.62,7.38,null,null,null,null,0,2,1,"A",null,null],
+    "36476":[2.58,8.35,3.52,null,null,null,null,0,0,1,"A",null,null],
+    "36478":[5.17,29.35,7.39,null,null,null,null,0,2,1,"A",null,null],
+    "36479":[2.58,9.29,3.57,null,null,null,null,0,0,1,"A",null,null],
+    "36481":[6.56,49.07,8.42,null,null,null,null,0,2,0,"A",null,null],
+    "36482":[3.41,49.62,4.75,null,null,null,null,0,2,1,"A",null,null],
+    "36483":[1.71,4.23,2.38,null,null,null,null,0,0,1,"A",null,null],
+    "36500":[3.42,null,4.8,null,null,null,null,0,2,0,"A",null,null],
+    "36510":[1.06,2.58,1.35,null,null,null,null,0,2,0,"A",null,null],
+    "36511":[1.95,null,2.73,null,null,null,null,0,2,0,"A",null,null],
+    "36512":[1.95,null,2.57,null,null,null,null,0,2,0,"A",null,null],
+    "36513":[1.95,null,2.64,null,null,null,null,0,2,0,"A",null,null],
+    "36514":[1.76,21.39,2.34,null,null,null,null,0,2,0,"A",null,null],
+    "36516":[1.52,66.7,2.23,null,null,null,null,0,2,0,"A",null,null],
+    "36522":[1.71,40.79,2.34,null,null,null,null,0,2,0,"A",null,null],
+    "36555":[1.88,6.39,2.37,null,null,null,null,0,0,0,"A",null,null],
+    "36556":[1.71,7.12,2.32,null,null,null,null,0,0,0,"A",null,null],
+    "36557":[4.77,37.79,9.23,null,null,null,null,0,2,1,"A",null,null],
+    "36558":[4.48,23.58,6.96,null,null,null,null,0,2,1,"A",null,null],
+    "36560":[5.89,40.22,10.91,null,null,null,null,0,2,1,"A",null,null],
+    "36561":[5.65,28.82,8.98,null,null,null,null,0,2,1,"A",null,null],
+    "36563":[5.84,34.87,10.25,null,null,null,null,0,2,0,"A",null,null],
+    "36565":[5.65,25.76,9.37,null,null,null,null,0,2,1,"A",null,null],
+    "36566":[6.13,131.9,10,null,null,null,null,0,2,1,"A",null,null],
+    "36568":[2.06,null,2.51,null,null,null,null,0,0,0,"A",null,null],
+    "36569":[1.85,null,2.58,null,null,null,null,0,0,0,"A",null,null],
+    "36570":[4.98,47.5,9.54,null,null,null,null,0,2,1,"A",null,null],
+    "36571":[4.96,40.15,8.8,null,null,null,null,0,2,1,"A",null,null],
+    "36572":[1.77,10.92,2.2,null,null,null,null,0,0,0,"A",null,null],
+    "36573":[1.66,10.95,2.16,null,null,null,null,0,0,0,"A",null,null],
+    "36575":[0.65,4.42,0.89,null,null,null,null,0,2,0,"A",null,null],
+    "36576":[2.92,10.61,5.11,null,null,null,null,0,2,0,"A",null,null],
+    "36578":[3.21,13.06,5.66,null,null,null,null,0,2,0,"A",null,null],
+    "36580":[1.28,5.78,1.72,null,null,null,null,0,0,0,"A",null,null],
+    "36581":[3.15,22.69,4.93,null,null,null,null,0,2,0,"A",null,null],
+    "36582":[4.87,25.68,7.76,null,null,null,null,0,2,0,"A",null,null],
+    "36583":[4.91,37.76,9.44,null,null,null,null,0,2,0,"A",null,null],
+    "36584":[1.17,9.21,1.52,null,null,null,null,0,0,0,"A",null,null],
+    "36585":[4.48,44.71,8.8,null,null,null,null,0,2,0,"A",null,null],
+    "36589":[2.22,4.98,3.75,null,null,null,null,0,2,0,"A",null,null],
+    "36590":[3.02,6.74,5.17,null,null,null,null,0,2,0,"A",null,null],
+    "36591":[0,0.91,null,null,null,null,null,3,0,0,"T",null,null],
+    "36592":[0,1.01,null,null,null,null,null,3,0,0,"T",null,null],
+    "36593":[0,1.14,null,null,null,null,null,3,0,0,"A",null,null],
+    "36595":[3.5,17.37,4.72,null,null,null,null,0,2,0,"A",null,null],
+    "36596":[0.73,3.52,1.23,null,null,null,null,0,2,0,"A",null,null],
+    "36597":[1.18,3.38,1.56,null,null,null,null,0,2,0,"A",null,null],
+    "36598":[0.72,3.47,0.91,null,null,null,null,9,2,1,"T",null,null],
+    "37184":[8.2,48.83,11.27,null,null,null,null,0,2,1,"A",null,null],
+    "37185":[3.2,13.74,4.23,null,null,null,null,0,0,2,"A",null,null],
+    "37186":[4.8,34.65,6.52,null,null,null,null,0,0,2,"A",null,null],
+    "37187":[7.59,47.91,10.35,null,null,null,null,0,2,1,"A",null,null],
+    "37188":[5.32,41.24,7.5,null,null,null,null,0,0,1,"A",null,null],
+    "37191":[4.35,56.44,5.72,null,null,null,null,0,2,0,"A",null,null],
+    "37192":[6.92,35.82,9.32,null,null,null,null,0,2,0,"A",null,null],
+    "37193":[6.92,42.28,9.04,null,null,null,null,0,2,0,"A",null,null],
+    "37195":[null,null,null,null,null,null,null,5,0,0,"C",null,null],
+    "37197":[5.89,44.28,7.92,null,null,null,null,0,2,0,"A",null,null],
+    "37200":[4.44,null,5.54,null,null,null,null,0,2,0,"A",null,null],
+    "37211":[7.56,null,10.13,null,null,null,null,0,2,1,"A",null,null],
+    "37212":[6.64,null,8.82,null,null,null,null,0,2,1,"A",null,null],
+    "37213":[4.63,null,6.06,null,null,null,null,0,2,0,"A",null,null],
+    "37214":[2.43,null,3.21,null,null,null,null,0,2,0,"A",null,null],
+    "37215":[null,null,null,null,null,null,null,0,2,1,"R",null,null],
+    "37217":[19.87,null,29.32,null,null,null,null,0,2,1,"A",null,null],
+    "37218":[14.38,null,22.21,null,null,null,null,0,2,1,"A",null,null],
+    "37236":[8.53,77.82,11.68,null,null,null,null,0,2,0,"A",null,null],
+    "37237":[4.14,36.41,5.62,null,null,null,null,0,0,0,"A",null,null],
+    "37238":[5.89,98.04,8.11,null,null,null,null,0,2,0,"A",null,null],
+    "37239":[2.9,49.69,3.94,null,null,null,null,0,0,0,"A",null,null],
+    "37241":[8.53,131.53,11.11,null,null,null,null,0,2,0,"A",null,null],
+    "37242":[9.56,199.85,12.38,null,null,null,null,0,2,0,"A",null,null],
+    "37243":[11.45,239.37,14.44,null,null,null,null,0,2,0,"A",null,null],
+    "37244":[13.41,182.84,16.95,null,null,null,null,0,2,0,"A",null,null],
+    "47000":[1.61,8.62,2.29,null,null,null,null,0,2,0,"A",null,null],
+    "47001":[1.85,null,2.77,null,null,null,null,0,0,0,"A",null,null],
+    "47490":[4.64,null,8.93,null,null,null,null,0,2,0,"A",null,null],
+    "47531":[1.27,11.93,1.85,null,null,null,null,0,2,0,"A",null,null],
+    "47532":[4.14,24.23,5.47,null,null,null,null,0,2,0,"A",null,null],
+    "47533":[5.25,33.26,6.79,null,null,null,null,0,2,0,"A",null,null],
+    "47534":[7.41,36.47,9.49,null,null,null,null,0,2,0,"A",null,null],
+    "47535":[3.85,25.4,5.07,null,null,null,null,0,2,0,"A",null,null],
+    "47536":[2.54,18.1,3.43,null,null,null,null,0,2,0,"A",null,null],
+    "47537":[1.79,13.85,2.51,null,null,null,null,0,2,0,"A",null,null],
+    "47538":[4.63,104.64,6.05,null,null,null,null,0,2,0,"A",null,null],
+    "47539":[8.53,118.93,10.98,null,null,null,null,0,2,0,"A",null,null],
+    "47540":[8.8,118.46,11.27,null,null,null,null,0,2,0,"A",null,null],
+    "47541":[6.58,35.41,8.79,null,null,null,null,0,2,0,"A",null,null],
+    "47542":[2.78,14.25,3.51,null,null,null,null,0,0,0,"A",null,null],
+    "47543":[2.93,11.19,3.68,null,null,null,null,0,0,0,"A",null,null],
+    "47544":[3.2,23.73,4.03,null,null,null,null,0,0,0,"A",null,null],
+    "48102":[4.58,14.75,6.1,null,null,null,null,0,2,0,"A",null,null],
+    "49082":[1.21,7.34,2.13,null,null,null,null,0,2,0,"A",null,null],
+    "49083":[1.95,8.51,2.78,null,null,null,null,0,2,0,"A",null,null],
+    "49180":[1.69,5.1,2.13,null,null,null,null,0,2,0,"A",null,null],
+    "49185":[2.29,36.12,3.15,null,null,null,null,0,0,0,"A",null,null],
+    "49405":[3.9,25.08,4.99,null,null,null,null,0,2,0,"A",null,null],
+    "49406":[3.9,25.06,4.99,null,null,null,null,0,2,0,"A",null,null],
+    "49407":[4.14,22.06,5.39,null,null,null,null,0,2,0,"A",null,null],
+    "50200":[2.32,14.73,3.3,null,null,null,null,0,2,1,"A",null,null],
+    "50382":[5.12,28.4,6.49,null,null,null,null,0,2,1,"A",null,null],
+    "50384":[4.63,24.54,5.88,null,null,null,null,0,2,1,"A",null,null],
+    "50385":[4.09,29.82,5.67,null,null,null,null,0,2,1,"A",null,null],
+    "50386":[2.97,22.53,4.31,null,null,null,null,0,2,1,"A",null,null],
+    "50387":[1.71,15.56,2.15,null,null,null,null,0,2,1,"A",null,null],
+    "50389":[1.07,11.86,1.37,null,null,null,null,0,2,1,"A",null,null],
+    "50390":[1.91,null,2.42,null,null,null,null,0,2,1,"A",null,null],
+    "50391":[1.91,3.81,2.54,null,null,null,null,0,2,1,"A",null,null],
+    "50396":[2.04,null,3,null,null,null,null,0,2,1,"A",null,null],
+    "50400":[20.74,null,30.93,null,null,null,null,0,2,1,"A",null,null],
+    "50405":[25.21,null,37.23,null,null,null,null,0,2,1,"A",null,null],
+    "50430":[2.83,18.47,4.06,null,null,null,null,0,2,1,"A",null,null],
+    "50431":[1.07,9.22,1.77,null,null,null,null,0,2,1,"A",null,null],
+    "50432":[3.9,25.87,5.32,null,null,null,null,0,2,1,"A",null,null],
+    "50433":[4.92,32.18,6.57,null,null,null,null,0,2,1,"A",null,null],
+    "50434":[3.66,25.9,4.99,null,null,null,null,0,2,1,"A",null,null],
+    "50435":[1.77,16.87,2.63,null,null,null,null,0,2,1,"A",null,null],
+    "60100":[1.52,3.25,1.96,null,null,null,null,0,2,0,"A",null,null],
+    "62267":[2.93,7.75,4.04,null,null,null,null,0,2,0,"A",null,null],
+    "62268":[4.61,null,9.53,null,null,null,null,0,2,0,"A",null,null],
+    "62269":[4.88,null,6.65,null,null,null,null,0,2,0,"A",null,null],
+    "62270":[1.19,4.94,1.76,null,null,null,null,0,2,0,"A",null,null],
+    "62272":[1.54,6.49,2.54,null,null,null,null,0,2,0,"A",null,null],
+    "62273":[2.1,5.15,3.06,null,null,null,null,0,2,0,"A",null,null],
+    "62280":[2.56,9.72,4.08,null,null,null,null,0,2,0,"A",null,null],
+    "62281":[2.59,7.42,4.08,null,null,null,null,0,2,0,"A",null,null],
+    "62282":[2.27,10.25,3.88,null,null,null,null,0,2,0,"A",null,null],
+    "62284":[1.5,5.39,2.15,null,null,null,null,0,2,0,"A",null,null],
+    "62287":[9.03,null,15.98,null,null,null,null,0,2,0,"A",null,null],
+    "62290":[2.93,11.08,4.27,null,null,null,null,0,2,0,"A",null,null],
+    "62291":[2.84,10.1,4,null,null,null,null,0,2,0,"A",null,null],
+    "62292":[9.24,null,15.27,null,null,null,null,0,2,0,"A",null,null],
+    "62294":[12.55,null,28.6,null,null,null,null,0,2,0,"A",null,null],
+    "62302":[2.23,7.33,3.06,null,null,null,null,0,2,0,"A",null,null],
+    "62303":[2.23,7.45,3.05,null,null,null,null,0,2,0,"A",null,null],
+    "62304":[2.19,7.26,3.02,null,null,null,null,0,2,0,"A",null,null],
+    "62305":[2.29,7.92,3.14,null,null,null,null,0,2,0,"A",null,null],
+    "62320":[1.76,4.9,2.63,null,null,null,null,0,2,9,"A",null,null],
+    "62321":[1.9,8.28,2.86,null,null,null,null,0,2,9,"A",null,null],
+    "62322":[1.51,4.36,2.22,null,null,null,null,0,2,9,"A",null,null],
+    "62323":[1.76,8.18,2.67,null,null,null,null,0,2,9,"A",null,null],
+    "62324":[1.84,4.6,2.58,null,null,null,null,0,2,9,"A",null,null],
+    "62325":[2.15,7.94,3.02,null,null,null,null,0,2,9,"A",null,null],
+    "62326":[1.74,4.59,2.46,null,null,null,null,0,2,9,"A",null,null],
+    "62327":[1.85,8.22,2.79,null,null,null,null,0,2,9,"A",null,null],
+    "62328":[1.69,6.45,2.2,null,null,null,null,0,2,0,"A",null,null],
+    "62329":[1.98,8.19,2.78,null,null,null,null,0,2,0,"A",null,null],
+    "64479":[2.23,8.54,3.49,null,null,null,null,0,2,1,"A",null,null],
+    "64480":[1.17,4.28,1.59,null,null,null,null,0,0,1,"A",null,null],
+    "64483":[1.85,7.93,2.98,null,null,null,null,0,2,1,"A",null,null],
+    "64484":[0.98,3.52,1.31,null,null,null,null,0,0,1,"A",null,null],
+    "64486":[1.17,3.76,1.45,null,null,null,null,0,2,1,"A",null,null],
+    "64487":[1.36,7.35,1.68,null,null,null,null,0,2,1,"A",null,null],
+    "64488":[1.37,4.42,1.7,null,null,null,null,0,2,2,"A",null,null],
+    "64489":[1.71,12.07,2.12,null,null,null,null,0,2,2,"A",null,null],
+    "64490":[1.77,6.14,2.82,null,null,null,null,0,2,1,"A",null,null],
+    "64491":[1.13,3.05,1.52,null,null,null,null,0,0,1,"A",null,null],
+    "64492":[1.13,3.06,1.53,null,null,null,null,0,0,1,"A",null,null],
+    "64493":[1.48,5.7,2.44,null,null,null,null,0,2,1,"A",null,null],
+    "64494":[0.98,2.87,1.31,null,null,null,null,0,0,1,"A",null,null],
+    "64495":[0.98,2.96,1.35,null,null,null,null,0,0,1,"A",null,null],
+    "70010":[1.16,null,1.48,null,null,null,null,0,0,0,"A",null,null],
+    "70015":[1.16,4.8,null,1.64,1.64,3.16,null,1,0,0,"A","A","A"],
+    "70030":[0.18,0.98,null,0.26,0.26,0.72,null,1,0,3,"A","A","A"],
+    "70100":[0.18,1.21,null,0.27,0.27,0.94,null,1,0,0,"A","A","A"],
+    "70110":[0.24,1.29,null,0.35,0.35,0.94,null,1,0,0,"A","A","A"],
+    "70120":[0.18,1.16,null,0.26,0.26,0.9,null,1,0,3,"A","A","A"],
+    "70130":[0.33,1.83,null,0.48,0.48,1.35,null,1,0,3,"A","A","A"],
+    "70134":[0.33,1.83,null,0.5,0.5,1.33,null,1,0,0,"A","A","A"],
+    "70140":[0.19,0.95,null,0.29,0.29,0.66,null,1,0,0,"A","A","A"],
+    "70150":[0.25,1.4,null,0.37,0.37,1.03,null,1,0,0,"A","A","A"],
+    "70160":[0.17,1.12,null,0.25,0.25,0.87,null,1,0,0,"A","A","A"],
+    "70170":[0.29,null,null,0.42,0.42,null,null,1,0,0,"C","A","C"],
+    "70190":[0.2,1.1,null,0.31,0.31,0.79,null,1,0,3,"A","A","A"],
+    "70200":[0.27,1.4,null,0.39,0.39,1.01,null,1,0,0,"A","A","A"],
+    "70210":[0.17,0.97,null,0.25,0.25,0.72,null,1,0,0,"A","A","A"],
+    "70220":[0.21,1.13,null,0.31,0.31,0.82,null,1,0,0,"A","A","A"],
+    "70240":[0.19,0.96,null,0.27,0.27,0.69,null,1,0,0,"A","A","A"],
+    "70250":[0.18,1.07,null,0.26,0.26,0.81,null,1,0,0,"A","A","A"],
+    "70260":[0.27,1.31,null,0.39,0.39,0.92,null,1,0,0,"A","A","A"],
+    "70300":[0.1,0.43,null,0.16,0.16,0.27,null,1,0,0,"A","A","A"],
+    "70310":[0.16,1.28,null,0.24,0.24,1.04,null,1,0,0,"A","A","A"],
+    "70320":[0.21,1.7,null,0.34,0.34,1.36,null,1,0,0,"A","A","A"],
+    "70328":[0.18,1.02,null,0.26,0.26,0.76,null,1,0,0,"A","A","A"],
+    "70330":[0.23,1.6,null,0.34,0.34,1.26,null,1,0,2,"A","A","A"],
+    "70332":[0.53,2.39,null,0.75,0.75,1.64,null,1,0,3,"A","A","A"],
+    "70336":[1.44,7.76,null,2,2,5.76,null,1,4,2,"A","A","A"],
+    "70350":[0.17,0.55,null,0.26,0.26,0.29,null,1,0,0,"A","A","A"],
+    "70355":[0.2,0.58,null,0.3,0.3,0.28,null,1,0,0,"A","A","A"],
+    "70360":[0.18,0.93,null,0.26,0.26,0.67,null,1,0,0,"A","A","A"],
+    "70370":[0.31,3,null,0.46,0.46,2.54,null,1,0,0,"A","A","A"],
+    "70371":[0.82,3.33,null,1.23,1.23,2.1,null,1,0,0,"A","A","A"],
+    "70380":[0.17,1.1,null,0.24,0.24,0.86,null,1,0,0,"A","A","A"],
+    "70390":[0.37,3.31,null,0.52,0.52,2.79,null,1,0,0,"A","A","A"],
+    "70450":[0.83,3.19,null,1.18,1.18,2.01,null,1,4,0,"A","A","A"],
+    "70460":[1.1,4.44,null,1.56,1.56,2.88,null,1,4,0,"A","A","A"],
+    "70470":[1.24,5.18,null,1.75,1.75,3.43,null,1,4,0,"A","A","A"],
+    "70480":[1.25,4.74,null,1.77,1.77,2.97,null,1,4,0,"A","A","A"],
+    "70481":[1.1,5.38,null,1.56,1.56,3.82,null,1,4,0,"A","A","A"],
+    "70482":[1.24,6.26,null,1.74,1.74,4.52,null,1,4,0,"A","A","A"],
+    "70486":[0.83,3.84,null,1.19,1.19,2.65,null,1,4,0,"A","A","A"],
+    "70487":[1.1,4.54,null,1.56,1.56,2.98,null,1,4,0,"A","A","A"],
+    "70488":[1.24,5.51,null,1.75,1.75,3.76,null,1,4,0,"A","A","A"],
+    "70490":[1.25,4.48,null,1.77,1.77,2.71,null,1,4,0,"A","A","A"],
+    "70491":[1.35,5.49,null,1.9,1.9,3.59,null,1,4,0,"A","A","A"],
+    "70492":[1.58,6.58,null,2.21,2.21,4.37,null,1,4,0,"A","A","A"],
+    "70496":[1.71,7.77,null,2.4,2.4,5.37,null,1,4,0,"A","A","A"],
+    "70498":[1.71,7.77,null,2.4,2.4,5.37,null,1,4,0,"A","A","A"],
+    "70540":[1.32,6.72,null,1.85,1.85,4.87,null,1,4,0,"A","A","A"],
+    "70542":[1.58,7.98,null,2.23,2.23,5.75,null,1,4,0,"A","A","A"],
+    "70543":[2.1,10.09,null,2.96,2.96,7.13,null,1,4,0,"A","A","A"],
+    "70544":[1.17,6.43,null,1.65,1.65,4.78,null,1,4,0,"A","A","A"],
+    "70545":[1.17,6.78,null,1.65,1.65,5.13,null,1,4,0,"A","A","A"],
+    "70546":[1.44,9.81,null,2.03,2.03,7.78,null,1,4,0,"A","A","A"],
+    "70547":[1.17,6.43,null,1.65,1.65,4.78,null,1,4,0,"A","A","A"],
+    "70548":[1.46,7.35,null,2.06,2.06,5.29,null,1,4,0,"A","A","A"],
+    "70549":[1.76,10.28,null,2.47,2.47,7.81,null,1,4,0,"A","A","A"],
+    "70551":[1.44,5.85,null,2.03,2.03,3.82,null,1,4,0,"A","A","A"],
+    "70552":[1.74,8.05,null,2.45,2.45,5.6,null,1,4,0,"A","A","A"],
+    "70553":[2.23,9.49,null,3.15,3.15,6.34,null,1,4,0,"A","A","A"],
+    "70554":[2.06,11.31,null,2.93,2.93,8.38,null,1,4,3,"A","A","A"],
+    "70555":[2.48,null,null,3.42,3.42,null,null,1,0,3,"C","A","C"],
+    "70557":[2.83,null,null,4.61,4.61,null,null,1,0,0,"C","A","C"],
+    "70558":[3.12,null,null,5.08,5.08,null,null,1,0,0,"C","A","C"],
+    "70559":[3.12,null,null,4.69,4.69,null,null,1,0,0,"C","A","C"],
+    "71045":[0.18,0.76,null,0.25,0.25,0.51,null,1,0,0,"A","A","A"],
+    "71046":[0.21,0.99,null,0.3,0.3,0.69,null,1,0,0,"A","A","A"],
+    "71047":[0.26,1.23,null,0.38,0.38,0.85,null,1,0,0,"A","A","A"],
+    "71048":[0.3,1.35,null,0.44,0.44,0.91,null,1,0,0,"A","A","A"],
+    "71100":[0.21,1.08,null,0.31,0.31,0.77,null,1,0,0,"A","A","A"],
+    "71101":[0.26,1.25,null,0.38,0.38,0.87,null,1,0,0,"A","A","A"],
+    "71110":[0.28,1.28,null,0.4,0.4,0.88,null,1,0,2,"A","A","A"],
+    "71111":[0.31,1.54,null,0.45,0.45,1.09,null,1,0,2,"A","A","A"],
+    "71120":[0.2,0.99,null,0.28,0.28,0.71,null,1,0,0,"A","A","A"],
+    "71130":[0.21,1.24,null,0.31,0.31,0.93,null,1,0,0,"A","A","A"],
+    "71250":[1.05,3.97,null,1.48,1.48,2.49,null,1,4,0,"A","A","A"],
+    "71260":[1.13,4.99,null,1.61,1.61,3.38,null,1,4,0,"A","A","A"],
+    "71270":[1.22,5.86,null,1.72,1.72,4.14,null,1,4,0,"A","A","A"],
+    "71271":[1.05,4.08,null,1.48,1.48,2.6,null,1,4,0,"A","A","A"],
+    "71275":[1.77,7.87,null,2.5,2.5,5.37,null,1,4,0,"A","A","A"],
+    "71550":[1.42,9.29,null,1.99,1.99,7.3,null,1,4,0,"A","A","A"],
+    "71551":[1.69,11.12,null,2.38,2.38,8.74,null,1,4,0,"A","A","A"],
+    "71552":[2.2,13.78,null,3.11,3.11,10.67,null,1,4,0,"A","A","A"],
+    "71555":[null,null,null,null,null,null,null,1,4,0,"R","R","R"],
+    "72020":[0.16,0.71,null,0.23,0.23,0.48,null,1,0,0,"A","A","A"],
+    "72040":[0.21,1.19,null,0.31,0.31,0.88,null,1,0,0,"A","A","A"],
+    "72050":[0.26,1.65,null,0.39,0.39,1.26,null,1,0,0,"A","A","A"],
+    "72052":[0.29,1.88,null,0.43,0.43,1.45,null,1,0,0,"A","A","A"],
+    "72070":[0.2,0.99,null,0.29,0.29,0.7,null,1,0,0,"A","A","A"],
+    "72072":[0.22,1.16,null,0.31,0.31,0.85,null,1,0,0,"A","A","A"],
+    "72074":[0.24,1.32,null,0.34,0.34,0.98,null,1,0,0,"A","A","A"],
+    "72080":[0.2,1.05,null,0.3,0.3,0.75,null,1,0,0,"A","A","A"],
+    "72081":[0.25,1.32,null,0.38,0.38,0.94,null,1,0,0,"A","A","A"],
+    "72082":[0.3,2.15,null,0.45,0.45,1.7,null,1,0,0,"A","A","A"],
+    "72083":[0.34,2.39,null,0.51,0.51,1.88,null,1,0,0,"A","A","A"],
+    "72084":[0.4,2.95,null,0.59,0.59,2.36,null,1,0,0,"A","A","A"],
+    "72100":[0.21,1.21,null,0.32,0.32,0.89,null,1,0,0,"A","A","A"],
+    "72110":[0.25,1.6,null,0.38,0.38,1.22,null,1,0,0,"A","A","A"],
+    "72114":[0.29,1.85,null,0.43,0.43,1.42,null,1,0,0,"A","A","A"],
+    "72120":[0.21,1.26,null,0.32,0.32,0.94,null,1,0,0,"A","A","A"],
+    "72125":[0.98,3.91,null,1.39,1.39,2.52,null,1,4,0,"A","A","A"],
+    "72126":[1.19,5.04,null,1.68,1.68,3.36,null,1,4,0,"A","A","A"],
+    "72127":[1.24,5.87,null,1.74,1.74,4.13,null,1,4,0,"A","A","A"],
+    "72128":[0.98,3.9,null,1.39,1.39,2.51,null,1,4,0,"A","A","A"],
+    "72129":[1.19,5.07,null,1.68,1.68,3.39,null,1,4,0,"A","A","A"],
+    "72130":[1.24,5.93,null,1.75,1.75,4.18,null,1,4,0,"A","A","A"],
+    "72131":[0.98,3.89,null,1.39,1.39,2.5,null,1,4,0,"A","A","A"],
+    "72132":[1.19,5.05,null,1.68,1.68,3.37,null,1,4,0,"A","A","A"],
+    "72133":[1.24,5.89,null,1.75,1.75,4.14,null,1,4,0,"A","A","A"],
+    "72141":[1.44,5.71,null,2.04,2.04,3.67,null,1,4,0,"A","A","A"],
+    "72142":[1.74,8.2,null,2.48,2.48,5.72,null,1,4,0,"A","A","A"],
+    "72146":[1.44,5.7,null,2.04,2.04,3.66,null,1,4,0,"A","A","A"],
+    "72147":[1.74,8.12,null,2.46,2.46,5.66,null,1,4,0,"A","A","A"],
+    "72148":[1.44,5.74,null,2.05,2.05,3.69,null,1,4,0,"A","A","A"],
+    "72149":[1.74,8.07,null,2.46,2.46,5.61,null,1,4,0,"A","A","A"],
+    "72156":[2.23,9.52,null,3.16,3.16,6.36,null,1,4,0,"A","A","A"],
+    "72157":[2.23,9.54,null,3.16,3.16,6.38,null,1,4,0,"A","A","A"],
+    "72158":[2.23,9.53,null,3.16,3.16,6.37,null,1,4,0,"A","A","A"],
+    "72159":[null,null,null,null,null,null,null,1,4,0,"R","R","R"],
+    "72170":[0.17,0.84,null,0.25,0.25,0.59,null,1,0,0,"A","A","A"],
+    "72190":[0.24,1.3,null,0.37,0.37,0.93,null,1,0,0,"A","A","A"],
+    "72191":[1.76,7.83,null,2.47,2.47,5.36,null,1,4,0,"A","A","A"],
+    "72192":[1.06,3.97,null,1.49,1.49,2.48,null,1,4,0,"A","A","A"],
+    "72193":[1.13,6.76,null,1.6,1.6,5.16,null,1,4,0,"A","A","A"],
+    "72194":[1.19,7.05,null,1.68,1.68,5.37,null,1,4,0,"A","A","A"],
+    "72195":[1.42,6.81,null,2,2,4.81,null,1,4,0,"A","A","A"],
+    "72196":[1.69,8.03,null,2.38,2.38,5.65,null,1,4,0,"A","A","A"],
+    "72197":[2.15,10.01,null,3.04,3.04,6.97,null,1,4,0,"A","A","A"],
+    "72198":[1.76,10.06,null,2.45,2.45,7.61,null,1,4,0,"A","A","A"],
+    "72200":[0.17,1.01,null,0.25,0.25,0.76,null,1,0,0,"A","A","A"],
+    "72202":[0.22,1.16,null,0.31,0.31,0.85,null,1,0,0,"A","A","A"],
+    "72220":[0.17,0.96,null,0.25,0.25,0.71,null,1,0,0,"A","A","A"],
+    "72240":[0.89,3.35,null,1.29,1.29,2.06,null,1,0,0,"A","A","A"],
+    "72255":[0.89,3.12,null,1.26,1.26,1.86,null,1,0,0,"A","A","A"],
+    "72265":[0.81,3.3,null,1.2,1.2,2.1,null,1,0,0,"A","A","A"],
+    "72270":[1.3,4,null,1.8,1.8,2.2,null,1,0,0,"A","A","A"],
+    "72285":[1.13,4.34,null,1.71,1.71,2.63,null,1,0,0,"A","A","A"],
+    "72295":[0.81,3.66,null,1.21,1.21,2.45,null,1,0,0,"A","A","A"],
+    "73000":[0.16,1,null,0.24,0.24,0.76,null,1,0,3,"A","A","A"],
+    "73010":[0.17,0.75,null,0.27,0.27,0.48,null,1,0,3,"A","A","A"],
+    "73020":[0.15,0.65,null,0.22,0.22,0.43,null,1,0,3,"A","A","A"],
+    "73030":[0.18,1.07,null,0.27,0.27,0.8,null,1,0,3,"A","A","A"],
+    "73040":[0.53,4.03,null,0.8,0.8,3.23,null,1,0,3,"A","A","A"],
+    "73050":[0.18,0.91,null,0.28,0.28,0.63,null,1,0,2,"A","A","A"],
+    "73060":[0.16,0.96,null,0.24,0.24,0.72,null,1,0,0,"A","A","A"],
+    "73070":[0.16,0.88,null,0.24,0.24,0.64,null,1,0,3,"A","A","A"],
+    "73080":[0.17,0.99,null,0.25,0.25,0.74,null,1,0,3,"A","A","A"],
+    "73085":[0.53,2.88,null,0.75,0.75,2.13,null,1,0,3,"A","A","A"],
+    "73090":[0.16,0.87,null,0.23,0.23,0.64,null,1,0,3,"A","A","A"],
+    "73092":[0.16,0.92,null,0.23,0.23,0.69,null,1,0,3,"A","A","A"],
+    "73100":[0.16,1.03,null,0.25,0.25,0.78,null,1,0,3,"A","A","A"],
+    "73110":[0.17,1.28,null,0.26,0.26,1.02,null,1,0,3,"A","A","A"],
+    "73115":[0.53,3.99,null,0.81,0.81,3.18,null,1,0,3,"A","A","A"],
+    "73120":[0.16,0.94,null,0.24,0.24,0.7,null,1,0,3,"A","A","A"],
+    "73130":[0.17,1.14,null,0.26,0.26,0.88,null,1,0,3,"A","A","A"],
+    "73140":[0.13,1.18,null,0.2,0.2,0.98,null,1,0,3,"A","A","A"],
+    "73200":[0.98,4.59,null,1.39,1.39,3.2,null,1,4,3,"A","A","A"],
+    "73201":[1.13,5.97,null,1.6,1.6,4.37,null,1,4,3,"A","A","A"],
+    "73202":[1.19,7.04,null,1.67,1.67,5.37,null,1,4,3,"A","A","A"],
+    "73206":[1.76,7.84,null,2.47,2.47,5.37,null,1,4,0,"A","A","A"],
+    "73218":[1.32,9.08,null,1.88,1.88,7.2,null,1,4,3,"A","A","A"],
+    "73219":[1.58,9.87,null,2.24,2.24,7.63,null,1,4,3,"A","A","A"],
+    "73220":[2.1,12.18,null,2.98,2.98,9.2,null,1,4,3,"A","A","A"],
+    "73221":[1.32,6.14,null,1.89,1.89,4.25,null,1,4,3,"A","A","A"],
+    "73222":[1.58,9.36,null,2.25,2.25,7.11,null,1,4,3,"A","A","A"],
+    "73223":[2.1,11.47,null,2.98,2.98,8.49,null,1,4,3,"A","A","A"],
+    "73225":[null,null,null,null,null,null,null,1,4,0,"R","R","R"],
+    "73501":[0.18,1.01,null,0.27,0.27,0.74,null,1,0,0,"A","A","A"],
+    "73502":[0.21,1.46,null,0.32,0.32,1.14,null,1,0,0,"A","A","A"],
+    "73503":[0.26,1.88,null,0.4,0.4,1.48,null,1,0,0,"A","A","A"],
+    "73521":[0.21,1.25,null,0.32,0.32,0.93,null,1,0,0,"A","A","A"],
+    "73522":[0.28,1.63,null,0.42,0.42,1.21,null,1,0,0,"A","A","A"],
+    "73523":[0.3,1.84,null,0.44,0.44,1.4,null,1,0,0,"A","A","A"],
+    "73525":[0.53,3.99,null,0.85,0.85,3.14,null,1,0,3,"A","A","A"],
+    "73551":[0.16,0.88,null,0.24,0.24,0.64,null,1,0,3,"A","A","A"],
+    "73552":[0.18,1.07,null,0.26,0.26,0.81,null,1,0,3,"A","A","A"],
+    "73560":[0.16,1.03,null,0.24,0.24,0.79,null,1,0,3,"A","A","A"],
+    "73562":[0.18,1.27,null,0.28,0.28,0.99,null,1,0,3,"A","A","A"],
+    "73564":[0.21,1.48,null,0.33,0.33,1.15,null,1,0,3,"A","A","A"],
+    "73565":[0.16,1.26,null,0.25,0.25,1.01,null,1,0,2,"A","A","A"],
+    "73580":[0.58,3.51,null,0.95,0.95,2.56,null,1,0,3,"A","A","A"],
+    "73590":[0.16,0.94,null,0.23,0.23,0.71,null,1,0,3,"A","A","A"],
+    "73592":[0.16,0.92,null,0.23,0.23,0.69,null,1,0,3,"A","A","A"],
+    "73600":[0.16,0.97,null,0.24,0.24,0.73,null,1,0,3,"A","A","A"],
+    "73610":[0.17,1.11,null,0.25,0.25,0.86,null,1,0,3,"A","A","A"],
+    "73615":[0.53,3.98,null,0.84,0.84,3.14,null,1,0,3,"A","A","A"],
+    "73620":[0.16,0.86,null,0.23,0.23,0.63,null,1,0,3,"A","A","A"],
+    "73630":[0.17,1.02,null,0.24,0.24,0.78,null,1,0,3,"A","A","A"],
+    "73650":[0.16,0.85,null,0.23,0.23,0.62,null,1,0,3,"A","A","A"],
+    "73660":[0.13,0.86,null,0.19,0.19,0.67,null,1,0,3,"A","A","A"],
+    "73700":[0.98,3.9,null,1.39,1.39,2.51,null,1,4,3,"A","A","A"],
+    "73701":[1.13,4.97,null,1.6,1.6,3.37,null,1,4,3,"A","A","A"],
+    "73702":[1.19,5.83,null,1.67,1.67,4.16,null,1,4,3,"A","A","A"],
+    "73706":[1.85,7.96,null,2.6,2.6,5.36,null,1,4,3,"A","A","A"],
+    "73718":[1.32,6.66,null,1.86,1.86,4.8,null,1,4,3,"A","A","A"],
+    "73719":[1.58,7.82,null,2.22,2.22,5.6,null,1,4,3,"A","A","A"],
+    "73720":[2.1,10.03,null,2.97,2.97,7.06,null,1,4,3,"A","A","A"],
+    "73721":[1.32,6.12,null,1.88,1.88,4.24,null,1,4,3,"A","A","A"],
+    "73722":[1.58,9.43,null,2.25,2.25,7.18,null,1,4,3,"A","A","A"],
+    "73723":[2.1,11.42,null,2.97,2.97,8.45,null,1,4,3,"A","A","A"],
+    "73725":[null,null,null,null,null,null,null,1,4,3,"R","R","R"],
+    "74018":[0.18,0.89,null,0.26,0.26,0.63,null,1,0,0,"A","A","A"],
+    "74019":[0.22,1.08,null,0.32,0.32,0.76,null,1,0,0,"A","A","A"],
+    "74021":[0.26,1.26,null,0.37,0.37,0.89,null,1,0,0,"A","A","A"],
+    "74022":[0.31,1.48,null,0.45,0.45,1.03,null,1,0,0,"A","A","A"],
+    "74150":[1.16,4.08,null,1.64,1.64,2.44,null,1,4,0,"A","A","A"],
+    "74160":[1.24,6.89,null,1.75,1.75,5.14,null,1,4,0,"A","A","A"],
+    "74170":[1.37,7.29,null,1.92,1.92,5.37,null,1,4,0,"A","A","A"],
+    "74174":[2.15,11.33,null,3.02,3.02,8.31,null,1,4,0,"A","A","A"],
+    "74175":[1.77,7.85,null,2.49,2.49,5.36,null,1,4,0,"A","A","A"],
+    "74176":[1.7,5.48,null,2.39,2.39,3.09,null,1,4,0,"A","A","A"],
+    "74177":[1.77,8.99,null,2.51,2.51,6.48,null,1,4,0,"A","A","A"],
+    "74178":[1.96,10.12,null,2.78,2.78,7.34,null,1,4,0,"A","A","A"],
+    "74181":[1.42,5.8,null,1.99,1.99,3.81,null,1,4,0,"A","A","A"],
+    "74182":[1.69,8.99,null,2.37,2.37,6.62,null,1,4,0,"A","A","A"],
+    "74183":[2.15,10.06,null,3.04,3.04,7.02,null,1,4,0,"A","A","A"],
+    "74185":[null,null,null,null,null,null,null,1,4,0,"R","R","R"],
+    "74190":[0.47,null,null,0.65,0.65,null,null,1,0,0,"C","A","C"],
+    "74210":[0.58,2.73,null,0.81,0.81,1.92,null,1,0,0,"A","A","A"],
+    "74220":[0.59,2.82,null,0.83,0.83,1.99,null,1,0,0,"A","A","A"],
+    "74221":[0.68,3.16,null,0.96,0.96,2.2,null,1,0,0,"A","A","A"],
+    "74230":[0.52,3.6,null,0.74,0.74,2.86,null,1,0,0,"A","A","A"],
+    "74235":[1.16,null,null,1.64,1.64,null,null,1,0,0,"C","A","C"],
+    "74240":[0.78,3.65,null,1.13,1.13,2.52,null,1,0,0,"A","A","A"],
+    "74246":[0.88,4.03,null,1.25,1.25,2.78,null,1,0,0,"A","A","A"],
+    "74248":[0.68,2.38,null,0.96,0.96,1.42,null,1,0,0,"A","A","A"],
+    "74250":[0.79,3.54,null,1.12,1.12,2.42,null,1,0,0,"A","A","A"],
+    "74251":[1.14,6.98,null,1.61,1.61,5.37,null,1,0,0,"A","A","A"],
+    "74261":[2.34,6.52,null,3.32,3.32,3.2,null,1,4,0,"A","A","A"],
+    "74262":[2.44,8.83,null,3.46,3.46,5.37,null,1,4,0,"A","A","A"],
+    "74263":[2.22,10.9,null,3.6,3.6,7.3,null,1,4,0,"A","A","A"],
+    "74270":[1.01,4.45,null,1.43,1.43,3.02,null,1,0,0,"A","A","A"],
+    "74280":[1.23,6.33,null,1.73,1.73,4.6,null,1,0,0,"A","A","A"],
+    "74283":[1.97,8.39,null,3.08,3.08,5.31,null,1,0,0,"A","A","A"],
+    "74290":[0.31,2.43,null,0.44,0.44,1.99,null,1,0,0,"A","A","A"],
+    "74300":[0.26,null,null,0.39,0.39,null,null,1,0,0,"C","A","C"],
+    "74301":[0.2,null,null,0.28,0.28,null,null,1,0,0,"C","A","C"],
+    "74328":[0.46,null,null,0.72,0.72,null,null,1,0,0,"C","A","C"],
+    "74329":[0.46,null,null,0.73,0.73,null,null,1,0,0,"C","A","C"],
+    "74330":[0.55,null,null,0.83,0.83,null,null,1,0,0,"C","A","C"],
+    "74340":[0.53,null,null,0.75,0.75,null,null,1,0,0,"C","A","C"],
+    "74355":[0.74,null,null,1.05,1.05,null,null,1,0,0,"C","A","C"],
+    "74360":[0.53,null,null,0.87,0.87,null,null,1,0,0,"C","A","C"],
+    "74363":[0.86,null,null,1.15,1.15,null,null,1,0,0,"C","A","C"],
+    "74400":[0.48,3.95,null,0.68,0.68,3.27,null,1,0,0,"A","A","A"],
+    "74410":[0.48,4.33,null,0.69,0.69,3.64,null,1,0,0,"A","A","A"],
+    "74415":[0.48,4.54,null,0.68,0.68,3.86,null,1,0,0,"A","A","A"],
+    "74420":[0.51,2.43,null,0.74,0.74,1.69,null,1,0,0,"A","A","A"],
+    "74425":[0.5,4.01,null,0.71,0.71,3.3,null,1,0,0,"A","A","A"],
+    "74430":[0.31,1.25,null,0.45,0.45,0.8,null,1,0,0,"A","A","A"],
+    "74440":[0.37,3.02,null,0.54,0.54,2.48,null,1,0,0,"A","A","A"],
+    "74445":[1.11,null,null,1.61,1.61,null,null,1,0,0,"C","A","C"],
+    "74450":[0.32,null,null,0.46,0.46,null,null,1,0,0,"C","A","C"],
+    "74455":[0.32,3.16,null,0.47,0.47,2.69,null,1,0,0,"A","A","A"],
+    "74470":[0.53,null,null,0.74,0.74,null,null,1,0,0,"C","A","C"],
+    "74485":[0.81,3.7,null,1.18,1.18,2.52,null,1,0,0,"A","A","A"],
+    "74712":[2.93,11.46,null,4.16,4.16,7.3,null,1,4,0,"A","A","A"],
+    "74713":[1.8,5.9,null,2.56,2.56,3.34,null,1,0,0,"A","A","A"],
+    "74740":[0.37,2.7,null,0.53,0.53,2.17,null,1,0,0,"A","A","A"],
+    "74742":[0.59,null,null,0.84,0.84,null,null,1,0,0,"C","A","C"],
+    "74775":[0.6,null,null,0.86,0.86,null,null,1,0,0,"C","A","C"],
+    "75557":[2.29,8.37,null,3.22,3.22,5.15,null,1,4,0,"A","A","A"],
+    "75559":[2.88,11.38,null,4.05,4.05,7.33,null,1,4,0,"A","A","A"],
+    "75561":[2.54,10.93,null,3.59,3.59,7.34,null,1,4,0,"A","A","A"],
+    "75563":[2.93,12.87,null,4.13,4.13,8.74,null,1,4,0,"A","A","A"],
+    "75565":[0.24,1.36,null,0.34,0.34,1.02,null,1,0,0,"A","A","A"],
+    "75571":[0.57,2.98,null,0.8,0.8,2.18,null,1,4,0,"A","A","A"],
+    "75572":[1.71,6.87,null,2.4,2.4,4.47,null,1,4,0,"A","A","A"],
+    "75573":[2.49,9.26,null,3.54,3.54,5.72,null,1,4,0,"A","A","A"],
+    "75574":[2.34,9.75,null,3.31,3.31,6.44,null,1,4,0,"A","A","A"],
+    "75600":[0.48,5.31,null,0.71,0.71,4.6,null,1,6,0,"A","A","A"],
+    "75605":[1.11,3.62,null,1.56,1.56,2.06,null,1,6,0,"A","A","A"],
+    "75625":[1.4,3.75,null,1.97,1.97,1.78,null,1,6,0,"A","A","A"],
+    "75630":[1.95,4.66,null,2.73,2.73,1.93,null,1,6,0,"A","A","A"],
+    "75635":[2.34,8.65,null,3.28,3.28,5.37,null,1,4,0,"A","A","A"],
+    "75705":[2.13,8.71,null,3.68,3.68,5.03,null,1,6,0,"A","A","A"],
+    "75710":[1.71,4.47,null,2.41,2.41,2.06,null,1,6,0,"A","A","A"],
+    "75716":[1.92,4.87,null,2.7,2.7,2.17,null,1,6,2,"A","A","A"],
+    "75726":[2,5.02,null,2.72,2.72,2.3,null,1,6,0,"A","A","A"],
+    "75731":[1.11,4.52,null,1.57,1.57,2.95,null,1,6,0,"A","A","A"],
+    "75733":[1.28,5.24,null,1.79,1.79,3.45,null,1,6,2,"A","A","A"],
+    "75736":[1.11,4.29,null,1.5,1.5,2.79,null,1,6,0,"A","A","A"],
+    "75741":[1.28,3.83,null,1.75,1.75,2.08,null,1,6,0,"A","A","A"],
+    "75743":[1.62,4.37,null,2.23,2.23,2.14,null,1,6,2,"A","A","A"],
+    "75746":[1.11,4.02,null,1.53,1.53,2.49,null,1,6,0,"A","A","A"],
+    "75756":[1.11,5.01,null,1.62,1.62,3.39,null,1,6,0,"A","A","A"],
+    "75774":[0.98,2.85,null,1.33,1.33,1.52,null,1,0,0,"A","A","A"],
+    "75801":[0.79,null,null,1.31,1.31,null,null,1,0,0,"C","A","C"],
+    "75803":[1.14,null,null,1.62,1.62,null,null,1,0,2,"C","A","C"],
+    "75805":[0.79,null,null,1.13,1.13,null,null,1,0,0,"C","A","C"],
+    "75807":[1.14,null,null,1.53,1.53,null,null,1,0,2,"C","A","C"],
+    "75809":[0.46,2.55,null,0.7,0.7,1.85,null,1,6,0,"A","A","A"],
+    "75810":[1.11,null,null,1.41,1.41,null,null,1,0,0,"C","A","C"],
+    "75820":[1.02,3.21,null,1.44,1.44,1.77,null,1,6,0,"A","A","A"],
+    "75822":[1.44,3.99,null,2.02,2.02,1.97,null,1,6,2,"A","A","A"],
+    "75825":[1.11,3.4,null,1.56,1.56,1.84,null,1,6,0,"A","A","A"],
+    "75827":[1.11,3.56,null,1.58,1.58,1.98,null,1,6,0,"A","A","A"],
+    "75831":[1.11,3.56,null,1.5,1.5,2.06,null,1,6,0,"A","A","A"],
+    "75833":[1.45,4.69,null,2.15,2.15,2.54,null,1,6,2,"A","A","A"],
+    "75840":[1.11,3.76,null,1.57,1.57,2.19,null,1,6,0,"A","A","A"],
+    "75860":[1.11,3.88,null,1.6,1.6,2.28,null,1,6,0,"A","A","A"],
+    "75870":[1.11,5.51,null,1.87,1.87,3.64,null,1,6,0,"A","A","A"],
+    "75872":[1.11,3.76,null,1.57,1.57,2.19,null,1,6,0,"A","A","A"],
+    "75880":[0.68,3.15,null,0.97,0.97,2.18,null,1,6,0,"A","A","A"],
+    "75885":[1.4,4.05,null,1.9,1.9,2.15,null,1,6,0,"A","A","A"],
+    "75887":[1.4,4.06,null,1.9,1.9,2.16,null,1,6,0,"A","A","A"],
+    "75889":[1.11,3.66,null,1.5,1.5,2.16,null,1,6,0,"A","A","A"],
+    "75891":[1.11,3.68,null,1.51,1.51,2.17,null,1,6,0,"A","A","A"],
+    "75893":[0.53,3.31,null,0.78,0.78,2.53,null,1,6,0,"A","A","A"],
+    "75894":[2.19,9.48,null,3.82,3.82,5.66,null,1,0,0,"A","A","A"],
+    "75898":[1.8,8.17,null,3.18,3.18,4.99,null,1,0,0,"A","A","A"],
+    "75901":[0.48,6.82,null,0.67,0.67,6.15,null,1,0,0,"A","A","A"],
+    "75902":[0.38,2.58,null,0.54,0.54,2.04,null,1,0,0,"A","A","A"],
+    "75970":[0.81,null,null,1.1,1.1,null,null,1,0,0,"C","A","C"],
+    "75984":[0.81,2.81,null,1.11,1.11,1.7,null,1,0,0,"A","A","A"],
+    "75989":[1.16,3.37,null,1.63,1.63,1.74,null,1,0,0,"A","A","A"],
+    "76000":[0.3,1.32,null,0.46,0.46,0.86,null,1,0,0,"A","A","A"],
+    "76010":[0.18,0.86,null,0.25,0.25,0.61,null,1,0,0,"A","A","A"],
+    "76014":[0,0.33,null,null,null,null,null,3,0,0,"A",null,null],
+    "76015":[0,1.59,null,null,null,null,null,3,0,0,"A",null,null],
+    "76016":[0.59,2.15,null,0.83,0.83,1.32,null,1,4,0,"A","A","A"],
+    "76017":[0.74,6.64,null,1.04,1.04,5.6,null,1,4,0,"A","A","A"],
+    "76018":[0.73,3.44,null,1.03,1.03,2.41,null,1,4,0,"A","A","A"],
+    "76019":[0.59,4.59,null,0.84,0.84,3.75,null,1,4,0,"A","A","A"],
+    "76080":[0.53,1.76,null,0.72,0.72,1.04,null,1,0,0,"A","A","A"],
+    "76098":[0.3,1.29,null,0.44,0.44,0.85,null,1,0,0,"A","A","A"],
+    "76100":[0.57,2.58,null,0.81,0.81,1.77,null,1,0,0,"A","A","A"],
+    "76120":[0.37,3.4,null,0.56,0.56,2.84,null,1,0,0,"A","A","A"],
+    "76125":[0.26,null,null,0.42,0.42,null,null,1,0,0,"C","A","C"],
+    "76145":[0,31.11,null,null,null,null,null,3,0,0,"A",null,null],
+    "76376":[0.2,0.76,null,0.28,0.28,0.48,null,1,0,0,"A","A","A"],
+    "76377":[0.77,2.36,null,1.11,1.11,1.25,null,1,0,0,"A","A","A"],
+    "76380":[0.96,3.96,null,1.34,1.34,2.62,null,1,0,0,"A","A","A"],
+    "76390":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "76391":[1.07,5.91,null,1.5,1.5,4.41,null,1,4,0,"A","A","A"],
+    "76496":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "76497":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "76498":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "76499":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "76506":[0.61,3.26,null,0.88,0.88,2.38,null,1,0,0,"A","A","A"],
+    "76510":[0.68,2.06,null,1.15,1.15,0.91,null,1,7,3,"A","A","A"],
+    "76511":[0.62,1.72,null,1.05,1.05,0.67,null,1,7,3,"A","A","A"],
+    "76512":[0.55,1.46,null,0.91,0.91,0.55,null,1,7,3,"A","A","A"],
+    "76513":[0.59,2.29,null,0.97,0.97,1.32,null,1,7,3,"A","A","A"],
+    "76514":[0.14,0.35,null,0.23,0.23,0.12,null,1,7,2,"A","A","A"],
+    "76516":[0.39,1.43,null,0.67,0.67,0.76,null,1,7,2,"A","A","A"],
+    "76519":[0.53,2.08,null,0.9,0.9,1.18,null,1,7,2,"A","A","A"],
+    "76529":[0.56,2.61,null,0.96,0.96,1.65,null,1,0,3,"A","A","A"],
+    "76536":[0.55,3.25,null,0.79,0.79,2.46,null,1,0,0,"A","A","A"],
+    "76604":[0.58,1.83,null,0.83,0.83,1,null,1,4,0,"A","A","A"],
+    "76641":[0.71,3,null,1.01,1.01,1.99,null,1,0,1,"A","A","A"],
+    "76642":[0.66,2.5,null,0.94,0.94,1.56,null,1,0,1,"A","A","A"],
+    "76700":[0.79,3.42,null,1.12,1.12,2.3,null,1,4,0,"A","A","A"],
+    "76705":[0.58,2.58,null,0.82,0.82,1.76,null,1,4,0,"A","A","A"],
+    "76706":[0.54,3.17,null,0.77,0.77,2.4,null,1,0,0,"A","A","A"],
+    "76770":[0.72,3.18,null,1.02,1.02,2.16,null,1,4,0,"A","A","A"],
+    "76775":[0.57,1.82,null,0.81,0.81,1.01,null,1,4,0,"A","A","A"],
+    "76776":[0.74,4.29,null,1.04,1.04,3.25,null,1,4,0,"A","A","A"],
+    "76800":[1.1,5.13,null,1.93,1.93,3.2,null,1,0,0,"A","A","A"],
+    "76801":[0.97,3.5,null,1.39,1.39,2.11,null,1,0,0,"A","A","A"],
+    "76802":[0.81,1.81,null,1.18,1.18,0.63,null,1,0,0,"A","A","A"],
+    "76805":[0.97,4.07,null,1.41,1.41,2.66,null,1,0,0,"A","A","A"],
+    "76810":[0.96,2.65,null,1.41,1.41,1.24,null,1,0,0,"A","A","A"],
+    "76811":[1.85,5.45,null,2.71,2.71,2.74,null,1,0,0,"A","A","A"],
+    "76812":[1.74,5.82,null,2.56,2.56,3.26,null,1,0,0,"A","A","A"],
+    "76813":[1.15,3.46,null,1.69,1.69,1.77,null,1,0,0,"A","A","A"],
+    "76814":[0.97,2.24,null,1.42,1.42,0.82,null,1,0,0,"A","A","A"],
+    "76815":[0.63,2.44,null,0.92,0.92,1.52,null,1,0,0,"A","A","A"],
+    "76816":[0.83,3.33,null,1.22,1.22,2.11,null,1,0,0,"A","A","A"],
+    "76817":[0.73,2.78,null,1.06,1.06,1.72,null,1,0,0,"A","A","A"],
+    "76818":[1.02,3.65,null,1.5,1.5,2.15,null,1,0,0,"A","A","A"],
+    "76819":[0.75,2.63,null,1.1,1.1,1.53,null,1,0,0,"A","A","A"],
+    "76820":[0.49,1.35,null,0.72,0.72,0.63,null,1,0,0,"A","A","A"],
+    "76821":[0.68,2.7,null,1,1,1.7,null,1,0,0,"A","A","A"],
+    "76825":[1.63,7.84,null,2.36,2.36,5.48,null,1,0,0,"A","A","A"],
+    "76826":[0.81,4.74,null,1.18,1.18,3.56,null,1,0,0,"A","A","A"],
+    "76827":[0.57,2.09,null,0.82,0.82,1.27,null,1,0,0,"A","A","A"],
+    "76828":[0.55,1.48,null,0.8,0.8,0.68,null,1,0,0,"A","A","A"],
+    "76830":[0.67,3.52,null,0.97,0.97,2.55,null,1,0,0,"A","A","A"],
+    "76831":[0.7,3.51,null,1.04,1.04,2.47,null,1,4,0,"A","A","A"],
+    "76856":[0.67,3.15,null,0.97,0.97,2.18,null,1,4,0,"A","A","A"],
+    "76857":[0.49,1.53,null,0.71,0.71,0.82,null,1,4,0,"A","A","A"],
+    "76870":[0.62,2.95,null,0.89,0.89,2.06,null,1,4,0,"A","A","A"],
+    "76872":[0.65,3.6,null,0.95,0.95,2.65,null,1,0,0,"A","A","A"],
+    "76873":[1.51,5.35,null,2.28,2.28,3.07,null,1,0,0,"A","A","A"],
+    "76881":[0.88,1.61,null,1.28,1.28,0.33,null,1,0,0,"A","A","A"],
+    "76882":[0.67,1.92,null,0.96,0.96,0.96,null,1,0,0,"A","A","A"],
+    "76883":[1.18,2.23,null,1.74,1.74,0.49,null,1,0,0,"A","A","A"],
+    "76885":[0.72,3.68,null,1.02,1.02,2.66,null,1,0,0,"A","A","A"],
+    "76886":[0.6,2.91,null,0.86,0.86,2.05,null,1,0,0,"A","A","A"],
+    "76932":[0.65,null,null,1.02,1.02,null,null,1,0,0,"C","A","C"],
+    "76936":[1.94,7.93,null,2.78,2.78,5.15,null,1,0,0,"A","A","A"],
+    "76937":[0.29,1.21,null,0.41,0.41,0.8,null,1,0,0,"A","A","A"],
+    "76940":[1.95,null,null,3.07,3.07,null,null,1,0,0,"C","A","C"],
+    "76941":[1.31,null,null,1.92,1.92,null,null,1,0,0,"C","A","C"],
+    "76942":[0.65,1.92,null,0.94,0.94,0.98,null,1,0,0,"A","A","A"],
+    "76945":[0.65,null,null,0.96,0.96,null,null,1,0,0,"C","A","C"],
+    "76946":[0.37,1.02,null,0.55,0.55,0.47,null,1,0,0,"A","A","A"],
+    "76948":[0.65,2.46,null,0.96,0.96,1.5,null,1,0,0,"A","A","A"],
+    "76965":[1.31,2.89,null,2.03,2.03,0.86,null,1,0,0,"A","A","A"],
+    "76975":[0.79,null,null,1.28,1.28,null,null,1,0,0,"C","A","C"],
+    "76977":[0.05,0.23,null,0.08,0.08,0.15,null,1,0,0,"A","A","A"],
+    "76978":[1.58,5.13,null,2.23,2.23,2.9,null,1,4,0,"A","A","A"],
+    "76979":[0.83,3.2,null,1.18,1.18,2.02,null,1,0,0,"A","A","A"],
+    "76981":[0.58,3.37,null,0.87,0.87,2.5,null,1,4,0,"A","A","A"],
+    "76982":[0.58,2.77,null,0.84,0.84,1.93,null,1,4,0,"A","A","A"],
+    "76983":[0.46,1.82,null,0.72,0.72,1.1,null,1,0,0,"A","A","A"],
+    "76984":[0.59,null,null,0.97,0.97,null,null,1,0,0,"C","A","C"],
+    "76987":[1.85,null,null,2.85,2.85,null,null,1,0,0,"C","A","C"],
+    "76988":[1.17,null,null,2.3,2.3,null,null,1,0,0,"C","A","C"],
+    "76989":[0.68,null,null,1.12,1.12,null,null,1,0,0,"C","A","C"],
+    "76998":[0.89,null,null,1.46,1.46,null,null,1,0,0,"C","A","C"],
+    "76999":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "77001":[0.37,2.95,null,0.53,0.53,2.42,null,1,0,0,"A","A","A"],
+    "77002":[0.53,3.63,null,0.81,0.81,2.82,null,1,0,0,"A","A","A"],
+    "77003":[0.59,3.13,null,0.85,0.85,2.28,null,1,0,0,"A","A","A"],
+    "77011":[1.18,6.63,null,1.8,1.8,4.83,null,1,0,0,"A","A","A"],
+    "77012":[1.46,3.68,null,2.01,2.01,1.67,null,1,0,0,"A","A","A"],
+    "77013":[3.89,null,null,5.3,5.3,null,null,1,0,0,"C","A","C"],
+    "77021":[1.46,12.78,null,2.1,2.1,10.68,null,1,0,0,"A","A","A"],
+    "77022":[4.13,null,null,5.72,5.72,null,null,1,0,0,"C","A","C"],
+    "77046":[1.41,6.38,null,1.98,1.98,4.4,null,1,4,0,"A","A","A"],
+    "77047":[1.56,6.48,null,2.19,2.19,4.29,null,1,4,2,"A","A","A"],
+    "77048":[2.05,10,null,2.9,2.9,7.1,null,1,4,0,"A","A","A"],
+    "77049":[2.24,10.17,null,3.17,3.17,7,null,1,4,2,"A","A","A"],
+    "77053":[0.35,1.59,null,0.5,0.5,1.09,null,1,0,0,"A","A","A"],
+    "77054":[0.44,2.05,null,0.63,0.63,1.42,null,1,0,0,"A","A","A"],
+    "77063":[0.59,1.53,null,0.83,0.83,0.7,null,1,0,2,"A","A","A"],
+    "77065":[0.79,3.71,null,1.13,1.13,2.58,null,1,0,0,"A","A","A"],
+    "77066":[0.98,4.7,null,1.39,1.39,3.31,null,1,0,2,"A","A","A"],
+    "77067":[0.74,3.78,null,1.05,1.05,2.73,null,1,0,2,"A","A","A"],
+    "77071":[0.4,1.75,1.75,null,null,null,null,2,0,2,"A",null,null],
+    "77072":[0.19,0.76,null,0.27,0.27,0.49,null,1,0,0,"A","A","A"],
+    "77073":[0.25,1.39,null,0.39,0.39,1,null,1,0,0,"A","A","A"],
+    "77074":[0.43,1.94,null,0.62,0.62,1.32,null,1,0,0,"A","A","A"],
+    "77075":[0.54,2.93,null,0.77,0.77,2.16,null,1,0,0,"A","A","A"],
+    "77076":[0.68,3.14,null,0.97,0.97,2.17,null,1,0,0,"A","A","A"],
+    "77077":[0.32,1.42,null,0.49,0.49,0.93,null,1,0,0,"A","A","A"],
+    "77078":[0.24,2.96,null,0.34,0.34,2.62,null,1,0,0,"A","A","A"],
+    "77080":[0.2,1.18,null,0.28,0.28,0.9,null,1,0,0,"A","A","A"],
+    "77081":[0.2,0.95,null,0.28,0.28,0.67,null,1,0,0,"A","A","A"],
+    "77084":[1.56,9.39,null,2.2,2.2,7.19,null,1,0,0,"A","A","A"],
+    "77085":[0.29,1.63,null,0.43,0.43,1.2,null,1,0,0,"A","A","A"],
+    "77086":[0.17,1.04,null,0.24,0.24,0.8,null,1,0,0,"A","A","A"],
+    "77261":[1.27,2.09,2.09,null,null,null,null,2,0,0,"A",null,null],
+    "77262":[1.95,3.21,3.21,null,null,null,null,2,0,0,"A",null,null],
+    "77263":[3.06,5.04,5.04,null,null,null,null,2,0,0,"A",null,null],
+    "77280":[0.68,8.07,null,1.11,1.11,6.96,null,1,0,0,"A","A","A"],
+    "77285":[1.02,13.56,null,1.67,1.67,11.89,null,1,0,0,"A","A","A"],
+    "77290":[1.52,13.22,null,2.45,2.45,10.77,null,1,0,0,"A","A","A"],
+    "77293":[1.95,12.03,null,3.12,3.12,8.91,null,1,0,0,"A","A","A"],
+    "77295":[4.18,14.53,null,6.73,6.73,7.8,null,1,0,0,"A","A","A"],
+    "77299":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "77300":[0.6,2.01,null,0.98,0.98,1.03,null,1,0,0,"A","A","A"],
+    "77301":[7.79,58.69,null,12.55,12.55,46.14,null,1,0,0,"A","A","A"],
+    "77306":[1.37,4.5,null,2.21,2.21,2.29,null,1,0,0,"A","A","A"],
+    "77307":[2.83,8.69,null,4.55,4.55,4.14,null,1,0,0,"A","A","A"],
+    "77316":[1.37,7.45,null,2.2,2.2,5.25,null,1,0,0,"A","A","A"],
+    "77317":[1.78,9.76,null,2.87,2.87,6.89,null,1,0,0,"A","A","A"],
+    "77318":[2.83,13.86,null,4.55,4.55,9.31,null,1,0,0,"A","A","A"],
+    "77321":[0.93,2.83,null,1.49,1.49,1.34,null,1,0,0,"A","A","A"],
+    "77331":[0.85,1.95,null,1.37,1.37,0.58,null,1,0,0,"A","A","A"],
+    "77332":[0.44,1.22,null,0.71,0.71,0.51,null,1,0,0,"A","A","A"],
+    "77333":[0.73,4.12,null,1.17,1.17,2.95,null,1,0,0,"A","A","A"],
+    "77334":[1.12,3.78,null,1.8,1.8,1.98,null,1,0,0,"A","A","A"],
+    "77336":[0,2.76,null,null,null,null,null,3,0,0,"A",null,null],
+    "77338":[4.18,14.22,null,6.74,6.74,7.48,null,1,0,0,"A","A","A"],
+    "77370":[0,4.52,null,null,null,null,null,3,0,0,"A",null,null],
+    "77371":[null,null,null,null,null,null,null,3,0,0,"C",null,null],
+    "77372":[0,27.96,null,null,null,null,null,3,0,0,"A",null,null],
+    "77373":[0,29.3,null,null,null,null,null,3,0,0,"A",null,null],
+    "77399":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "77417":[null,null,null,null,null,null,null,9,9,9,"B",null,null],
+    "77423":[null,null,null,null,null,null,null,3,0,0,"C",null,null],
+    "77427":[3.37,5.85,5.85,null,null,null,null,2,9,9,"A",null,null],
+    "77431":[1.76,3.19,3.19,null,null,null,null,2,0,0,"A",null,null],
+    "77432":[7.72,12.7,12.7,null,null,null,null,2,0,0,"A",null,null],
+    "77435":[11.57,19.2,19.2,null,null,null,null,2,0,0,"A",null,null],
+    "77469":[5.61,null,7.98,null,null,null,null,0,0,0,"A",null,null],
+    "77470":[1.98,4.34,null,3.18,3.18,1.16,null,1,0,0,"A","A","A"],
+    "77499":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "77520":[null,null,null,null,null,null,null,3,0,0,"C",null,null],
+    "77522":[null,null,null,null,null,null,null,3,0,0,"C",null,null],
+    "77523":[null,null,null,null,null,null,null,3,0,0,"C",null,null],
+    "77525":[null,null,null,null,null,null,null,3,0,0,"C",null,null],
+    "77600":[null,null,null,null,null,null,null,1,0,0,"R","R","R"],
+    "77605":[null,null,null,null,null,null,null,1,0,0,"R","R","R"],
+    "77610":[null,null,null,null,null,null,null,1,0,0,"R","R","R"],
+    "77615":[null,null,null,null,null,null,null,1,0,0,"R","R","R"],
+    "77620":[null,null,null,null,null,null,null,1,0,0,"R","R","R"],
+    "77750":[4.88,11.84,null,7.86,7.86,3.98,null,1,0,0,"A","A","A"],
+    "77761":[3.75,12.7,null,6.04,6.04,6.66,null,1,0,0,"A","A","A"],
+    "77762":[5.62,16.72,null,9.05,9.05,7.67,null,1,0,0,"A","A","A"],
+    "77763":[8.44,23.71,null,13.59,13.59,10.12,null,1,0,0,"A","A","A"],
+    "77767":[1.02,7.51,null,1.64,1.64,5.87,null,1,0,0,"A","A","A"],
+    "77768":[1.37,11.05,null,2.21,2.21,8.84,null,1,0,0,"A","A","A"],
+    "77770":[1.9,10.46,null,3.05,3.05,7.41,null,1,0,0,"A","A","A"],
+    "77771":[3.71,18.29,null,5.97,5.97,12.32,null,1,0,0,"A","A","A"],
+    "77772":[5.27,27.39,null,8.41,8.41,18.98,null,1,0,0,"A","A","A"],
+    "77778":[8.56,27.93,null,13.77,13.77,14.16,null,1,0,0,"A","A","A"],
+    "77789":[1.11,3.98,null,1.79,1.79,2.19,null,1,0,0,"A","A","A"],
+    "77790":[0,0.56,null,null,null,null,null,3,0,0,"A",null,null],
+    "77799":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78012":[0.19,2.4,null,0.26,0.26,2.14,null,1,0,0,"A","A","A"],
+    "78013":[0.36,4.97,null,0.5,0.5,4.47,null,1,0,0,"A","A","A"],
+    "78014":[0.49,6.31,null,0.68,0.68,5.63,null,1,0,0,"A","A","A"],
+    "78015":[0.65,6.11,null,0.93,0.93,5.18,null,1,0,0,"A","A","A"],
+    "78016":[0.8,7.53,null,0.96,0.96,6.57,null,1,0,0,"A","A","A"],
+    "78018":[0.84,8.25,null,1.14,1.14,7.11,null,1,0,0,"A","A","A"],
+    "78020":[0.59,2.37,null,0.78,0.78,1.59,null,1,0,0,"A","A","A"],
+    "78070":[0.78,7.81,null,1.09,1.09,6.72,null,1,0,0,"A","A","A"],
+    "78071":[1.17,9.27,null,1.62,1.62,7.65,null,1,0,0,"A","A","A"],
+    "78072":[1.56,11.47,null,2.12,2.12,9.35,null,1,0,0,"A","A","A"],
+    "78075":[0.72,11.6,null,1.02,1.02,10.58,null,1,0,0,"A","A","A"],
+    "78099":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78102":[0.54,4.71,null,0.74,0.74,3.97,null,1,0,0,"A","A","A"],
+    "78103":[0.73,5.1,null,0.87,0.87,4.23,null,1,0,0,"A","A","A"],
+    "78104":[0.78,6.62,null,1.07,1.07,5.55,null,1,0,0,"A","A","A"],
+    "78110":[0.19,2.13,null,0.23,0.23,1.9,null,1,0,0,"A","A","A"],
+    "78111":[0.21,2.9,null,0.31,0.31,2.59,null,1,0,0,"A","A","A"],
+    "78120":[0.22,2.17,null,0.27,0.27,1.9,null,1,0,0,"A","A","A"],
+    "78121":[0.31,2.92,null,0.44,0.44,2.48,null,1,0,0,"A","A","A"],
+    "78122":[0.44,3.03,null,0.62,0.62,2.41,null,1,0,0,"A","A","A"],
+    "78130":[0.59,3.8,null,0.71,0.71,3.09,null,1,0,0,"A","A","A"],
+    "78140":[0.59,3.29,null,0.71,0.71,2.58,null,1,0,0,"A","A","A"],
+    "78185":[0.39,4.62,null,0.47,0.47,4.15,null,1,0,0,"A","A","A"],
+    "78191":[0.59,3.8,null,0.71,0.71,3.09,null,1,0,0,"A","A","A"],
+    "78195":[1.17,9.33,null,1.6,1.6,7.73,null,1,0,0,"A","A","A"],
+    "78199":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78201":[0.43,5.14,null,0.59,0.59,4.55,null,1,0,0,"A","A","A"],
+    "78202":[0.5,5.75,null,0.69,0.69,5.06,null,1,0,0,"A","A","A"],
+    "78215":[0.48,5.34,null,0.68,0.68,4.66,null,1,0,0,"A","A","A"],
+    "78216":[0.56,3.95,null,0.79,0.79,3.16,null,1,0,0,"A","A","A"],
+    "78226":[0.72,8.53,null,1.01,1.01,7.52,null,1,0,0,"A","A","A"],
+    "78227":[0.88,11.46,null,1.23,1.23,10.23,null,1,0,0,"A","A","A"],
+    "78230":[0.44,4.73,null,0.63,0.63,4.1,null,1,0,0,"A","A","A"],
+    "78231":[0.51,3.14,null,0.61,0.61,2.53,null,1,0,0,"A","A","A"],
+    "78232":[0.46,3.09,null,0.55,0.55,2.54,null,1,0,0,"A","A","A"],
+    "78258":[0.72,6.15,null,1.01,1.01,5.14,null,1,0,0,"A","A","A"],
+    "78261":[0.67,5.5,null,0.8,0.8,4.7,null,1,0,0,"A","A","A"],
+    "78262":[0.66,6.51,null,0.94,0.94,5.57,null,1,0,0,"A","A","A"],
+    "78264":[0.77,8.68,null,1.07,1.07,7.61,null,1,0,0,"A","A","A"],
+    "78265":[0.96,10.41,null,1.34,1.34,9.07,null,1,0,0,"A","A","A"],
+    "78266":[1.05,11.82,null,1.42,1.42,10.4,null,1,0,0,"A","A","A"],
+    "78278":[0.97,9.15,null,1.35,1.35,7.8,null,1,0,0,"A","A","A"],
+    "78282":[0.37,null,null,0.45,0.45,null,null,1,0,0,"C","A","C"],
+    "78290":[0.66,8.71,null,0.93,0.93,7.78,null,1,0,0,"A","A","A"],
+    "78291":[0.86,6.97,null,1.22,1.22,5.75,null,1,0,0,"A","A","A"],
+    "78299":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78300":[0.6,5.97,null,0.84,0.84,5.13,null,1,0,0,"A","A","A"],
+    "78305":[0.81,7.27,null,1.14,1.14,6.13,null,1,0,0,"A","A","A"],
+    "78306":[0.84,7.76,null,1.16,1.16,6.6,null,1,4,0,"A","A","A"],
+    "78315":[0.99,9.08,null,1.38,1.38,7.7,null,1,0,0,"A","A","A"],
+    "78399":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78414":[0.44,null,null,0.63,0.63,null,null,1,0,0,"C","A","C"],
+    "78428":[0.76,5.12,null,1.05,1.05,4.07,null,1,6,0,"A","A","A"],
+    "78429":[1.72,null,null,2.33,2.33,null,null,1,0,0,"C","A","C"],
+    "78430":[1.63,null,null,2.22,2.22,null,null,1,0,0,"C","A","C"],
+    "78431":[1.85,null,null,2.59,2.59,null,null,1,0,0,"C","A","C"],
+    "78432":[2.02,null,null,2.85,2.85,null,null,1,0,0,"C","A","C"],
+    "78433":[2.2,null,null,3,3,null,null,1,0,0,"C","A","C"],
+    "78434":[0.61,null,null,0.86,0.86,null,null,1,0,0,"C","A","C"],
+    "78445":[0.48,5,null,0.68,0.68,4.32,null,1,6,0,"A","A","A"],
+    "78451":[1.35,9.32,null,1.89,1.89,7.43,null,1,6,0,"A","A","A"],
+    "78452":[1.58,12.81,null,2.23,2.23,10.58,null,1,6,0,"A","A","A"],
+    "78453":[0.98,7.87,null,1.36,1.36,6.51,null,1,6,0,"A","A","A"],
+    "78454":[1.31,11.44,null,1.83,1.83,9.61,null,1,6,0,"A","A","A"],
+    "78456":[0.98,8.51,null,1.37,1.37,7.14,null,1,6,9,"A","A","A"],
+    "78457":[0.75,5.01,null,1.06,1.06,3.95,null,1,6,0,"A","A","A"],
+    "78458":[0.88,5.57,null,1.25,1.25,4.32,null,1,6,2,"A","A","A"],
+    "78459":[1.57,null,null,2.12,2.12,null,null,1,0,0,"C","A","C"],
+    "78466":[0.67,4.76,null,0.94,0.94,3.82,null,1,6,0,"A","A","A"],
+    "78468":[0.78,5.48,null,1.1,1.1,4.38,null,1,6,0,"A","A","A"],
+    "78469":[0.9,6.1,null,1.27,1.27,4.83,null,1,6,0,"A","A","A"],
+    "78472":[0.96,6.21,null,1.34,1.34,4.87,null,1,6,0,"A","A","A"],
+    "78473":[1.43,7.99,null,2.03,2.03,5.96,null,1,6,0,"A","A","A"],
+    "78481":[0.96,4.86,null,1.33,1.33,3.53,null,1,6,0,"A","A","A"],
+    "78483":[1.43,6.57,null,2.01,2.01,4.56,null,1,6,0,"A","A","A"],
+    "78491":[1.52,null,null,2.12,2.12,null,null,1,0,0,"C","A","C"],
+    "78492":[1.76,null,null,2.47,2.47,null,null,1,0,0,"C","A","C"],
+    "78494":[1.16,6.32,null,1.63,1.63,4.69,null,1,6,0,"A","A","A"],
+    "78496":[0.49,1.27,null,0.69,0.69,0.58,null,1,0,0,"A","A","A"],
+    "78499":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78579":[0.48,4.98,null,0.67,0.67,4.31,null,1,0,0,"A","A","A"],
+    "78580":[0.72,6.27,null,1.01,1.01,5.26,null,1,0,0,"A","A","A"],
+    "78582":[1.04,8.7,null,1.45,1.45,7.25,null,1,0,0,"A","A","A"],
+    "78597":[0.73,5.39,null,0.99,0.99,4.4,null,1,0,0,"A","A","A"],
+    "78598":[0.83,7.93,null,1.13,1.13,6.8,null,1,0,0,"A","A","A"],
+    "78599":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78600":[0.43,4.99,null,0.6,0.6,4.39,null,1,0,0,"A","A","A"],
+    "78601":[0.5,5.77,null,0.7,0.7,5.07,null,1,0,0,"A","A","A"],
+    "78605":[0.52,5.37,null,0.74,0.74,4.63,null,1,0,0,"A","A","A"],
+    "78606":[0.62,8.62,null,0.86,0.86,7.76,null,1,0,0,"A","A","A"],
+    "78608":[1.46,null,null,2,2,null,null,1,0,0,"C","A","C"],
+    "78610":[0.29,4.69,null,0.41,0.41,4.28,null,1,0,0,"A","A","A"],
+    "78630":[0.66,8.82,null,0.92,0.92,7.9,null,1,0,0,"A","A","A"],
+    "78635":[0.59,8.82,null,0.84,0.84,7.98,null,1,0,0,"A","A","A"],
+    "78645":[0.56,8.54,null,0.77,0.77,7.77,null,1,0,0,"A","A","A"],
+    "78650":[0.59,7.34,null,0.71,0.71,6.63,null,1,0,0,"A","A","A"],
+    "78660":[0.52,3.97,null,0.62,0.62,3.35,null,1,0,0,"A","A","A"],
+    "78699":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78700":[0.44,4.59,null,0.6,0.6,3.99,null,1,0,0,"A","A","A"],
+    "78701":[0.48,6.08,null,0.69,0.69,5.39,null,1,0,0,"A","A","A"],
+    "78707":[0.94,6.27,null,1.3,1.3,4.97,null,1,0,0,"A","A","A"],
+    "78708":[1.18,5.16,null,1.62,1.62,3.54,null,1,0,0,"A","A","A"],
+    "78709":[1.37,9.77,null,1.89,1.89,7.88,null,1,0,0,"A","A","A"],
+    "78725":[0.37,2.98,null,0.51,0.51,2.47,null,1,0,0,"A","A","A"],
+    "78730":[0.15,2.19,null,0.23,0.23,1.96,null,1,0,0,"A","A","A"],
+    "78740":[0.56,6.61,null,0.81,0.81,5.8,null,1,0,0,"A","A","A"],
+    "78761":[0.69,5.69,null,0.98,0.98,4.71,null,1,0,0,"A","A","A"],
+    "78799":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "78800":[0.62,6.94,null,0.92,0.92,6.02,null,1,0,0,"A","A","A"],
+    "78801":[0.71,7.19,null,0.99,0.99,6.2,null,1,0,0,"A","A","A"],
+    "78802":[0.78,8.09,null,1.07,1.07,7.02,null,1,4,0,"A","A","A"],
+    "78803":[1.06,10.05,null,1.47,1.47,8.58,null,1,4,0,"A","A","A"],
+    "78804":[0.98,16.8,null,1.35,1.35,15.45,null,1,0,0,"A","A","A"],
+    "78808":[0.18,1.23,null,null,null,null,null,5,0,0,"A",null,null],
+    "78811":[1.5,null,null,2.06,2.06,null,null,1,0,0,"C","A","C"],
+    "78812":[1.88,null,null,2.59,2.59,null,null,1,0,0,"C","A","C"],
+    "78813":[1.95,null,null,2.65,2.65,null,null,1,0,0,"C","A","C"],
+    "78814":[2.15,null,null,2.95,2.95,null,null,1,0,0,"C","A","C"],
+    "78815":[2.38,null,null,3.28,3.28,null,null,1,0,0,"C","A","C"],
+    "78816":[2.44,null,null,3.33,3.33,null,null,1,0,0,"C","A","C"],
+    "78830":[1.45,12.6,null,1.95,1.95,10.65,null,1,0,0,"A","A","A"],
+    "78831":[1.77,18.65,null,2.42,2.42,16.23,null,1,0,0,"A","A","A"],
+    "78832":[2.07,23.68,null,2.81,2.81,20.87,null,1,0,0,"A","A","A"],
+    "78835":[0.46,2.69,null,0.64,0.64,2.05,null,1,0,0,"A","A","A"],
+    "78999":[null,null,null,null,null,null,null,1,0,0,"C","C","C"],
+    "93880":[0.78,5.66,null,1.12,1.12,4.54,null,1,6,2,"A","A","A"],
+    "93882":[0.49,3.71,null,0.7,0.7,3.01,null,1,6,0,"A","A","A"],
+    "93886":[0.88,8.08,null,1.36,1.36,6.72,null,1,6,0,"A","A","A"],
+    "93888":[0.71,4.28,null,1.08,1.08,3.2,null,1,6,0,"A","A","A"],
+    "93892":[1.12,4.95,null,1.75,1.75,3.2,null,1,6,0,"A","A","A"],
+    "93893":[1.12,4.98,null,1.78,1.78,3.2,null,1,6,0,"A","A","A"],
+    "93896":[0.79,5.61,null,1.23,1.23,4.38,null,1,0,0,"A","A","A"],
+    "93897":[0.71,7.11,null,1.12,1.12,5.99,null,1,0,0,"A","A","A"],
+    "93898":[0.83,7.86,null,1.32,1.32,6.54,null,1,0,0,"A","A","A"],
+    "93922":[0.24,2.49,null,0.35,0.35,2.14,null,1,6,2,"A","A","A"],
+    "93923":[0.44,4,null,0.64,0.64,3.36,null,1,6,2,"A","A","A"],
+    "93924":[0.49,4.95,null,0.71,0.71,4.24,null,1,6,2,"A","A","A"],
+    "93925":[0.78,7.11,null,1.1,1.1,6.01,null,1,6,2,"A","A","A"],
+    "93926":[0.49,3.87,null,0.67,0.67,3.2,null,1,6,0,"A","A","A"],
+    "93930":[0.78,5.95,null,1.11,1.11,4.84,null,1,6,2,"A","A","A"],
+    "93931":[0.49,3.62,null,0.68,0.68,2.94,null,1,6,0,"A","A","A"],
+    "93970":[0.68,5.51,null,0.96,0.96,4.55,null,1,6,2,"A","A","A"],
+    "93971":[0.44,3.48,null,0.61,0.61,2.87,null,1,6,0,"A","A","A"],
+    "93975":[1.13,7.76,null,1.59,1.59,6.17,null,1,6,0,"A","A","A"],
+    "93976":[0.78,4.31,null,1.11,1.11,3.2,null,1,6,0,"A","A","A"],
+    "93978":[0.78,5.4,null,1.12,1.12,4.28,null,1,6,0,"A","A","A"],
+    "93979":[0.49,3.49,null,0.69,0.69,2.8,null,1,6,0,"A","A","A"],
+    "93980":[1.22,3.62,null,1.79,1.79,1.83,null,1,6,0,"A","A","A"],
+    "93981":[0.43,2.2,null,0.63,0.63,1.57,null,1,6,0,"A","A","A"],
+    "93985":[0.78,7.46,null,1.11,1.11,6.35,null,1,6,2,"A","A","A"],
+    "93986":[0.49,3.89,null,0.69,0.69,3.2,null,1,6,0,"A","A","A"],
+    "93990":[0.49,3.87,null,0.67,0.67,3.2,null,1,6,0,"A","A","A"],
+    "93998":[null,null,null,null,null,null,null,0,0,0,"C",null,null],
+    "99152":[0.25,1.54,0.33,null,null,null,null,9,9,9,"A",null,null],
+    "99153":[0,0.37,null,null,null,null,null,3,9,9,"A",null,null],
+    "G0279":[0.59,1.21,null,0.83,0.83,0.38,null,1,0,2,"A","A","A"],
+  };
+  const changes1 = {
+  };
+  const changes2 = {
+    "70496":[1.71,7.74,null,2.4,2.4,5.34,null,1,4,0,"A","A","A"],
+    "70498":[1.71,7.74,null,2.4,2.4,5.34,null,1,4,0,"A","A","A"],
+    "71275":[1.77,7.84,null,2.5,2.5,5.34,null,1,4,0,"A","A","A"],
+    "71550":[1.42,9.25,null,1.99,1.99,7.26,null,1,4,0,"A","A","A"],
+    "71552":[2.2,13.73,null,3.11,3.11,10.62,null,1,4,0,"A","A","A"],
+    "72191":[1.76,7.8,null,2.47,2.47,5.33,null,1,4,0,"A","A","A"],
+    "72194":[1.19,7.02,null,1.68,1.68,5.34,null,1,4,0,"A","A","A"],
+    "73200":[0.98,4.57,null,1.39,1.39,3.18,null,1,4,3,"A","A","A"],
+    "73202":[1.19,7.01,null,1.67,1.67,5.34,null,1,4,3,"A","A","A"],
+    "73206":[1.76,7.81,null,2.47,2.47,5.34,null,1,4,0,"A","A","A"],
+    "73706":[1.85,7.94,null,2.6,2.6,5.34,null,1,4,3,"A","A","A"],
+    "74170":[1.37,7.26,null,1.92,1.92,5.34,null,1,4,0,"A","A","A"],
+    "74175":[1.77,7.82,null,2.49,2.49,5.33,null,1,4,0,"A","A","A"],
+    "74251":[1.14,6.95,null,1.61,1.61,5.34,null,1,0,0,"A","A","A"],
+    "74261":[2.34,6.5,null,3.32,3.32,3.18,null,1,4,0,"A","A","A"],
+    "74262":[2.44,8.8,null,3.46,3.46,5.34,null,1,4,0,"A","A","A"],
+    "74263":[2.22,10.86,null,3.6,3.6,7.26,null,1,4,0,"A","A","A"],
+    "74712":[2.93,11.42,null,4.16,4.16,7.26,null,1,4,0,"A","A","A"],
+    "75635":[2.34,8.62,null,3.28,3.28,5.34,null,1,4,0,"A","A","A"],
+    "76800":[1.1,5.11,null,1.93,1.93,3.18,null,1,0,0,"A","A","A"],
+    "76885":[0.72,3.67,null,1.02,1.02,2.65,null,1,0,0,"A","A","A"],
+    "77417":null,
+    "93888":[0.71,4.27,null,1.08,1.08,3.19,null,1,6,0,"A","A","A"],
+    "93892":[1.12,4.93,null,1.75,1.75,3.18,null,1,6,0,"A","A","A"],
+    "93893":[1.12,4.96,null,1.78,1.78,3.18,null,1,6,0,"A","A","A"],
+    "93926":[0.49,3.85,null,0.67,0.67,3.18,null,1,6,0,"A","A","A"],
+    "93976":[0.78,4.29,null,1.11,1.11,3.18,null,1,6,0,"A","A","A"],
+    "93986":[0.49,3.88,null,0.69,0.69,3.19,null,1,6,0,"A","A","A"],
+    "93990":[0.49,3.86,null,0.67,0.67,3.19,null,1,6,0,"A","A","A"],
+  };
+  const quarters = [[changes1,changes2],[changes1,changes2],[changes1,changes2],[changes1,changes2]];
+  window.CMS_2026_CF = Object.freeze({nonQP:33.4009,qp:33.5675});
+  window.cms2026Rvu = function(code,quarter=4,qp=false){
+    const tables=quarters[Number(quarter)-1];
+    if(!tables || !/^[A-Z0-9]{5}$/.test(code)) return null;
+    const [standard,qualifying]=tables;
+    let row=Object.hasOwn(standard,code) ? standard[code] : october[code];
+    if((qp===true || qp==="qp") && Object.hasOwn(qualifying,code)) row=qualifying[code];
+    if(!row) return null;
+    const [work,nf,f,pc,pcf,tc,tcf,pctc,mult,bilat,status,pcStatus,tcStatus]=row;
+    return {work,nf,f,pc,pcf,tc,tcf,pctc,mult,bilat,status,pcStatus,tcStatus};
+  };
+})();
   const CODING_DATA = {
     config: {
-      fee_year: 2025, fee_release: "RVU25D",
-      conversion_factor: 32.3465,   // CY2025 Medicare CF (PPRRVU2025 Oct release)
+      year: 2026, serviceDate: "", qp: false,
       // Billing posture + place of service select which CMS total-RVU column is paid:
       //   posture 'professional' → hospital-based read; -26 (professional component) auto-applied
       //   posture 'global'       → the practice owns the equipment and bills the whole study
@@ -7505,6 +8513,42 @@ window.RVU_REFERENCE = [
   CODING_DATA.rvu.forEach(([code,nf,f,pc,tc,pctc,mult,bilat])=>{
     RVU_BY_CODE.set(code,{nf,f,pc,tc,pctc,mult,bilat});
   });
+  const historicalReference = new Map((window.RVU_REFERENCE || []).map(row=>[row[0],row]));
+  window.codingFeeCatalog=[...(window.RVU_REFERENCE || []),...CODING_DATA.cpt
+    .filter(([code])=>!historicalReference.has(code)).map(([code,short,modality])=>[code,short,modality])];
+  // RVU25D professional rows for carrier-priced global procedures and add-ons
+  // missing from the original 2025 search index.
+  const historicalProfessionalWork={"70170":0.3,"70555":2.54,"70557":2.9,"70558":3.2,"70559":3.2,"74190":0.48,"74235":1.19,"74300":0.27,"74301":0.21,"74328":0.47,"74329":0.47,"74330":0.56,"74340":0.54,"74355":0.76,"74360":0.54,"74363":0.88,"74445":1.14,"74450":0.33,"74470":0.54,"74742":0.61,"74775":0.62,"75801":0.81,"75803":1.17,"75805":0.81,"75807":1.17,"75810":1.14,"75894":1.31,"75898":1.65,"75956":7.0,"75957":6.0,"75958":4.0,"75959":3.5,"75970":0.83,"76125":0.27,"76932":0.67,"76940":2.0,"76941":1.34,"76945":0.67,"76975":0.81,"76984":0.6,"76987":1.9,"76988":1.2,"76989":0.7,"76998":0.91,"77013":3.99,"77022":4.24,"78282":0.38,"78414":0.45,"78429":1.76,"78430":1.67,"78431":1.9,"78432":2.07,"78433":2.26,"78434":0.63,"78459":1.61,"78491":1.56,"78492":1.8,"78608":1.5,"78811":1.54,"78812":1.93,"78813":2.0,"78814":2.2,"78815":2.44,"78816":2.5,"G0279":0.60,"99152":0.25,"99153":0};
+  function historicalRate(code){
+    const ref=historicalReference.get(code), engine=RVU_BY_CODE.get(code);
+    if(!ref && !engine) return null;
+    const pctc=engine?.pctc ?? ref[8], nf=engine?.nf ?? ref[4], f=engine?.f ?? ref[5];
+    const pc=engine?.pc ?? ref?.[6], tc=engine?.tc ?? ref?.[7];
+    const status=ref?.[9] || "A";
+    const work=historicalProfessionalWork[code] ?? (ref && (status==="A" || status==="T") ? ref[3] : null);
+    return {status,work,pctc,
+      nf:nf>0 ? nf : null,f:f>0 ? f : null,pc:pc>0 ? pc : null,pcf:pc>0 ? pc : null,
+      tc:tc>0 ? tc : null,tcf:tc>0 ? tc : null,mult:engine?.mult,bilat:engine?.bilat};
+  }
+  function feeProfile(options=CODING_DATA.config){
+    const date=String(options.serviceDate || "");
+    const valid=/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.exec(date);
+    const utc=valid ? new Date(date+"T00:00:00Z") : null;
+    const validDate=valid && Number.isFinite(+utc) && utc.toISOString().slice(0,10)===date;
+    const year=date ? (validDate?Number(valid[1]):null) : Number(options.year)||null;
+    const quarter=validDate ? Math.ceil(Number(valid[2])/3) : 4;
+    const qp=options.qp===true;
+    const supported=year===2025 || year===2026;
+    const release=year===2025 ? "RVU25D" : year===2026 ? "RVU26"+"ABCD"[quarter-1] : null;
+    const cf=year===2025 ? 32.3465 : year===2026 ? window.CMS_2026_CF[qp?"qp":"nonQP"] : null;
+    const label=year===2025 ? "CMS CY2025 historical October benchmark (RVU25D)" :
+      year===2026 ? "CMS CY2026 Q"+quarter+" ("+release+", "+(qp?"QP":"non-QP")+")" :
+      (year ? "Unsupported fee year "+year : "Date of service or fee year required");
+    const lookup=year===2025 ? historicalRate : year===2026 ? code=>window.cms2026Rvu(code,quarter,qp) : ()=>null;
+    return {year,quarter,release,qp,cf,label,supported,lookup,
+      posture:options.posture || "professional",pos:options.pos || "facility"};
+  }
+  window.codingFeeProfile=feeProfile;
   const MOD_BY_CODE = new Map();
   CODING_DATA.modifiers.forEach(([code,desc,plain,rule])=>{
     MOD_BY_CODE.set(code,{code,desc,plain,rule});
@@ -8128,22 +9172,28 @@ window.RVU_REFERENCE = [
   }
 
   /* ─── modifier suggestions (citation enforced) ──────────────────────── */
-  function suggestModifiers(cpt, feats){
+  function suggestModifiers(cpt, feats, profile){
     const out = [];
-    const cfg = CODING_DATA.config;
+    const cfg = profile;
     const m = code => MOD_BY_CODE.get(code);
     const synthetic = label => [{text:`[practice config: billing_posture=${cfg.posture}]`,start:-1,end:-1,_synthetic:true}];
 
     // Auto-append -26 only in professional posture; in global posture the practice
     // bills the whole study (no professional/technical split modifier).
-    if(cpt.pctc===1 && cfg.posture==='professional'){
+    const split=profile.lookup(cpt.code)?.pctc ?? cpt.pctc;
+    if(split===1 && cfg.posture==='technical'){
+      const mm=m("TC");
+      out.push({code:"TC",desc:mm?.desc||"Technical component",plain:"Technical component",
+        supporting_spans:synthetic(),rationale:"Technical component (practice posture)."});
+    }
+    if(split===1 && cfg.posture==='professional'){
       const mm = m("26"); if(mm) out.push({code:"26",desc:mm.desc,plain:mm.plain,rule:mm.rule,
         supporting_spans:synthetic(), rationale:"Professional component (practice posture)."});
     }
     const lat = labels(feats.laterality);
     // Use the authoritative CMS bilateral-surgery indicator (RVU table), not the stale
     // cpt.bilat field: indicator 1 (pay 150%) or 3 (pay 100%/side) => -50 is meaningful.
-    const rvuBilat = (RVU_BY_CODE.get(cpt.code) || {}).bilat;
+    const rvuBilat = profile.lookup(cpt.code)?.bilat;
     const bilatEligible = (rvuBilat===1 || rvuBilat===3);
     if(lat.has("bilateral") && bilatEligible){
       const mm = m("50"); if(mm) out.push({code:"50",desc:mm.desc,plain:mm.plain,rule:mm.rule,
@@ -8230,7 +9280,7 @@ window.RVU_REFERENCE = [
     return {lines,warnings};
   }
 
-  /* ─── reimbursement (CMS CY2025 MPFS, national, no GPCI) ─────────────────
+  /* ─── reimbursement (selected CMS MPFS profile, national GPCI 1.000) ─────────────────
      RVU_BY_CODE = {nf,f,pc,tc,pctc,mult,bilat}. × CF = allowable dollars.
      lineComponents() resolves which component RVUs a line is paid on given its
      billed modifiers + place of service; computeReimbursement() then applies the
@@ -8240,34 +9290,25 @@ window.RVU_REFERENCE = [
   function round2(x){ return Math.round(x*100)/100; }
   const BILAT_FACTOR = {0:1.0, 1:1.5, 2:1.0, 3:2.0, 9:1.0};  // CMS BILAT SURG indicator → -50 factor
 
-  function lineComponents(code, mods){
-    const r = RVU_BY_CODE.get(code);
-    if(!r) return {rvu:0, pc:0, tc:0};
-    const pos = CODING_DATA.config.pos || "facility";
-    if(r.pctc===1){                                    // diagnostic imaging with a PC/TC split
-      if(mods.includes("26")) return {rvu:r.pc, pc:r.pc, tc:0};      // professional read only
-      if(mods.includes("TC")) return {rvu:r.tc, pc:0,    tc:r.tc};   // technical only
-      const g = (pos==="office" ? r.nf : r.f);         // global (nf==f for imaging)
-      // Carrier-priced codes (CMS status C, e.g. PET/CT 78815) have no national GLOBAL
-      // price (nf==f==0) even though a PC exists — don't invent one from pc+tc.
-      if(g<=0) return {rvu:0, pc:0, tc:0};
-      return {rvu:g, pc:r.pc, tc:r.tc};
-    }
-    const g = (pos==="office" ? r.nf : r.f);           // procedures / TC-only tests / add-ons
-    return {rvu:g, pc:0, tc:g};                         // whole line behaves as "technical" for MPPR
-  }
-  // Global allowable at the current posture/pos (used by any external caller).
-  function baseAllowable(code){
-    return round2(lineComponents(code, []).rvu * CODING_DATA.config.conversion_factor);
+  function lineComponents(row, mods, profile){
+    if(!row) return {rvu:null,pc:0,tc:0};
+    const facility=profile.pos==="facility";
+    if(profile.posture==="technical" && row.pctc!==1 && row.pctc!==3) return {rvu:null,pc:0,tc:0};
+    const global=facility ? row.f : row.nf;
+    if(row.pctc!==1) return {rvu:global,pc:0,tc:global ?? 0};
+    const pc=facility ? row.pcf : row.pc, tc=facility ? row.tcf : row.tc;
+    if(mods.includes("26")) return {rvu:pc,pc:pc ?? 0,tc:0};
+    if(mods.includes("TC")) return {rvu:tc,pc:0,tc:tc ?? 0};
+    return {rvu:global!=null && pc!=null && tc!=null ? global : null,pc:pc ?? 0,tc:tc ?? 0};
   }
 
-  function computeReimbursement(lines){
-    const cfg = CODING_DATA.config;
-    const cf = cfg.conversion_factor;
+  function computeReimbursement(lines,profile){
+    const cfg=CODING_DATA.config;
+    const cf=profile.cf;
     const info = lines.map((ln,i)=>{
-      const r = RVU_BY_CODE.get(ln.code) || {};
+      const r = profile.lookup(ln.code) || {};
       const mods = (ln.modifiers||[]).map(m=>m.code);
-      return { i, ln, mods, comp: lineComponents(ln.code, mods),
+      return { i, ln, mods, comp: lineComponents(r, mods, profile),
                mult: (r.mult!=null?r.mult:0), bilat: (r.bilat!=null?r.bilat:0),
                isAddon: ln.is_addon, blocked: ln.blocked_by_ncci };
     });
@@ -8293,12 +9334,15 @@ window.RVU_REFERENCE = [
 
     const per = info.map(x=>{
       const units = x.ln.units || 1;
+      if(cf==null || x.comp.rvu==null){
+        return {code:x.ln.code,base:null,allowance:x.blocked?0:null,naive:null,units,blocked:x.blocked};
+      }
       const face = round2(x.comp.rvu * cf * units);    // pre-adjustment face value
       if(x.blocked) return {code:x.ln.code, base:face, allowance:0, naive:face, units, blocked:true};
       let pc = x.comp.pc, tc = x.comp.tc;
       if(pcReduced.has(x.i)) pc *= 0.95;
       if(tcReduced.has(x.i)) tc *= subsequentTechnicalRate[x.mult];
-      let rvu = pc + tc;
+      let rvu = x.comp.rvu + (pc-x.comp.pc) + (tc-x.comp.tc);
       if(surgReduced.has(x.i)) rvu = rvu * 0.50;       // surgical MPPR
       let mult = 1.0;
       if(x.mods.includes("50")) mult *= (BILAT_FACTOR[x.bilat] != null ? BILAT_FACTOR[x.bilat] : 1.0);
@@ -8307,9 +9351,13 @@ window.RVU_REFERENCE = [
       const allowance = round2(rvu * cf * mult * units);
       return {code:x.ln.code, base:face, allowance, naive:face, units, blocked:false, payerPriced};
     });
-    const total = round2(per.filter(p=>!p.blocked).reduce((s,p)=>s+p.allowance,0));
-    const naive = round2(per.reduce((s,p)=>s+p.naive,0));   // face value incl. would-be-blocked lines
-    return {per, total, naive, delta: round2(total-naive), fee_year:cfg.fee_year, fee_release:cfg.fee_release, conversion_factor:cf};
+    const unpriced=per.filter(p=>!p.blocked && p.allowance==null).map(p=>p.code);
+    const total=cf==null || unpriced.length ? null : round2(per.reduce((sum,p)=>sum+p.allowance,0));
+    const naive=cf==null || per.some(p=>p.naive==null) ? null : round2(per.reduce((sum,p)=>sum+p.naive,0));
+    return {per,total,naive,delta:total==null || naive==null ? null : round2(total-naive),unpriced,
+      fee_year:profile.year,fee_release:profile.release,fee_label:profile.label,conversion_factor:cf,
+      qp:profile.year===2026?profile.qp:null};
+
   }
 
   /* ─── pipeline ──────────────────────────────────────────────────────── */
@@ -8335,7 +9383,7 @@ window.RVU_REFERENCE = [
     return !feats.performedNoncontrastOnly || !PRIMARY_MAP.some(([, , protocol, code])=>
       code===candidate.code && (protocol==="with" || protocol==="without_and_with"));
   }
-  function runPipeline(text){
+  function runPipeline(text,profile=feeProfile()){
     const parsed = parseSections(text);
     const feats = extractFeatures(parsed);
     const groups = studyParts(parsed);
@@ -8403,17 +9451,19 @@ window.RVU_REFERENCE = [
     cand = expandWithAddons(cand, feats);
     const lines = cand.map(c=>{
       const cpt = CPT_BY_CODE.get(c.code);
+      const rate=profile.lookup(c.code);
       return {
         code: c.code, short: c.short, score: c.score, source: c.source,
         rationale: c.rationale, supporting_spans: c.supporting_spans,
-        modifiers: cpt ? suggestModifiers(cpt, c.studyFeatures || feats) : [],
+        modifiers: cpt ? suggestModifiers(cpt, c.studyFeatures || feats,profile) : [],
+        work_rvu:rate?.work ?? null, bilateral_indicator:rate?.bilat ?? null,
         units: c.units || 1,
         bilat: cpt ? cpt.bilat : 0, mult: cpt ? cpt.mult : 0,
         pctc: cpt ? cpt.pctc : 9, is_addon: cpt ? cpt.is_addon : false,
       };
     });
     const ncci = applyNCCI(lines);
-    const reimb = computeReimbursement(ncci.lines);
+    const reimb = computeReimbursement(ncci.lines,profile);
     return {parsed, feats, lines:ncci.lines, review_reasons:feats.reviewReasons, ncci_warnings:ncci.warnings, reimbursement:reimb};
   }
 
@@ -8475,7 +9525,7 @@ window.RVU_REFERENCE = [
           <div style="text-align:right;min-width:84px">
             ${blocked
               ? `<div style="color:var(--red-t);font-size:12px;font-weight:700">Blocked</div>`
-              : `<div style="font-weight:800;color:var(--blue);font-variant-numeric:tabular-nums">$${allowance.toFixed(2)}</div>`}
+              : `<div style="font-weight:800;color:var(--blue);font-variant-numeric:tabular-nums">${allowance==null?"Fee unavailable":"$"+allowance.toFixed(2)}</div>`}
             ${ln.units>1?`<div style="font-size:10.5px;color:var(--txt3)">× ${ln.units} units</div>`:""}
           </div>
         </div>
@@ -8484,10 +9534,12 @@ window.RVU_REFERENCE = [
 
   function codingRender(result){
     const cfg = CODING_DATA.config;
-    document.getElementById("coding-cf").textContent = cfg.conversion_factor.toFixed(4);
+    const profile=feeProfile();
+    document.getElementById("coding-cf").textContent = profile.cf==null ? "—" : profile.cf.toFixed(4);
+    document.getElementById("coding-fee-caption").textContent=profile.label+".";
     const capEl = document.getElementById("coding-posture-caption");
     if(capEl){
-      const posture = cfg.posture==='global' ? 'Global (whole study)' : 'Professional component (−26)';
+      const posture = cfg.posture==='global' ? 'Global (whole study)' : cfg.posture==='technical' ? 'Technical component (TC)' : 'Professional component (−26)';
       const pos = cfg.pos==='office' ? 'office / non-facility' : 'facility (hospital)';
       capEl.textContent = `Posture: ${posture}, place of service: ${pos}.`;
     }
@@ -8504,17 +9556,21 @@ window.RVU_REFERENCE = [
     }
     empty.style.display = "none"; sum.style.display = "";
     const pending = result.review_reasons.length>0 || !result.lines.some(ln=>!ln.blocked_by_ncci);
-    document.getElementById("coding-total").textContent = pending ? "Pending review" : "$"+result.reimbursement.total.toFixed(2);
+    document.getElementById("coding-total").textContent = pending ? "Pending review" : result.reimbursement.total==null ? "Fee unavailable" : "$"+result.reimbursement.total.toFixed(2);
     const d = result.reimbursement.delta;
     const dEl = document.getElementById("coding-delta");
-    dEl.textContent = pending ? "—" : (d>=0?"+":"-") + "$" + Math.abs(d).toFixed(2);
+    dEl.textContent = pending || d==null ? "—" : (d>=0?"+":"-") + "$" + Math.abs(d).toFixed(2);
     dEl.style.color = d>=0 ? "#22a06b" : "var(--red-t)";
 
     const allowanceByCode = new Map(result.reimbursement.per.map(p=>[p.code,p.allowance]));
     if(!result.lines.length){
       list.innerHTML = `<div class="note ni" style="font-size:12px;color:var(--txt3)">No code could be established from this report. Review the performed exam and protocol.</div>`;
     } else {
-      list.innerHTML = result.lines.map(ln=>renderLine(ln, allowanceByCode.get(ln.code)||0)).join("");
+      list.innerHTML = result.lines.map(ln=>renderLine(ln, allowanceByCode.get(ln.code))).join("");
+    }
+    if(result.reimbursement.unpriced.length && result.reimbursement.conversion_factor!=null){
+      list.innerHTML+='<div class="note ni">No national fee for the selected schedule, component, or place of service: '+
+        result.reimbursement.unpriced.map(escapeHTML).join(", ")+'.</div>';
     }
     if(result.review_reasons.length){
       list.innerHTML += result.review_reasons.map(reason=>'<div class="note ni">'+escapeHTML(reason)+'</div>').join("");
@@ -8552,15 +9608,26 @@ window.RVU_REFERENCE = [
   // Pure scorer: returns {lines, reimbursement, feats, ...} for a report string
   // WITHOUT touching the DOM. Used by the wRVU tracker to score signed reports
   // pulled from the PACS store. wRVU per line comes from window.RVU_REFERENCE[3].
-  window.codingScore = function(text){ return runPipeline(String(text||'')); };
+  window.codingScore = function(text,options){ return runPipeline(String(text||''),feeProfile(options)); };
   // Authoritative CMS bilateral-surgery indicator per code + the factor map, so
   // the wRVU tracker credits bilateral (-50) at the correct factor (indicator
   // 3 = 200%, e.g. bilateral extremity-joint MRI) rather than a flat 1.5×.
   window.BILAT_FACTOR = BILAT_FACTOR;
-  window.rvuBilatIndicator = function(code){ const r = RVU_BY_CODE.get(code); return r ? r.bilat : undefined; };
+  window.rvuBilatIndicator = function(code,options){ return feeProfile(options).lookup(code)?.bilat; };
 
   // Billing-posture / place-of-service toggle → update config + re-run if a report is loaded.
-  window.codingSetConfig = function(){
+  window.codingSetConfig = function(changed){
+    const year=document.getElementById("coding-year"), date=document.getElementById("coding-service-date");
+    const qp=document.getElementById("coding-qp");
+    if(changed==="year" && date && (!year.value || !date.value.startsWith(year.value+"-"))) date.value="";
+    if(changed==="date" && date?.value && year) year.value=date.value.slice(0,4);
+    if(year) CODING_DATA.config.year=Number(year.value)||null;
+    if(date) CODING_DATA.config.serviceDate=date.value;
+    if(qp){
+      qp.disabled=CODING_DATA.config.year!==2026;
+      CODING_DATA.config.qp=qp.value==="qp";
+    }
+    if(window.rvurefSearch) window.rvurefSearch();
     const p = document.getElementById("coding-posture");
     const s = document.getElementById("coding-pos");
     if(p) CODING_DATA.config.posture = p.value;
@@ -8569,6 +9636,7 @@ window.RVU_REFERENCE = [
     if(t && t.value.trim()) window.codingAnalyze();
   };
 
+  if(window.rvurefSearch) window.rvurefSearch();
   const SAMPLES = {
     ctap: `EXAM: CT of the abdomen and pelvis with IV contrast
 
@@ -8665,7 +9733,7 @@ IMPRESSION: Three-level lumbar kyphoplasty without complication.`,
   <div class="pg-title">📈 wRVU Tracker</div>
   <div class="pg-sub">
     Live work-RVU delivered per radiologist, computed from signed reports flowing in from PACS.
-    Each report is scored by the built-in CPT engine (CMS CY2025 wRVU) and updates in real time
+    Reports with a supported service date use the matching CMS work RVU reference and update in real time
     as reports are signed. Decision support — not an official productivity record.
   </div>
   <div id="wrvu-body"></div>
@@ -35303,52 +36371,28 @@ let _rsReadGeneration = 0;
 function _rsReadScope(){
   return JSON.stringify([_rsReadGeneration, CU?.id, CU?.role, _rsPracticeId()]);
 }
-// Delivered work-RVU + CPT codes for a report string, via window.codingScore
-// (the DOM-free scorer) and the CMS wRVU reference (RVU_REFERENCE[3]=wRVU).
-// Bilateral (-50) lines count physician work at 150%; NCCI-blocked lines
-// contribute nothing. Returns {wrvu, codes} — or null if the engine isn't
-// loaded yet (so the row stays unscored and is retried later).
-// CPT code → work-RVU, built once from the static RVU_REFERENCE (was rebuilt
-// on every _reportWrvu call → up to 100× per score pass).
-const _RS_SCORE_VERSION = 1; // CMS RVU25D, revision 1 of the performed-service rules.
-let _RVU_WRVU;
-function _rvuWrvuMap(){
-  if(!_RVU_WRVU){
-    _RVU_WRVU = new Map();
-    (window.RVU_REFERENCE||[]).forEach(row=>{ _RVU_WRVU.set(row[0], +row[3]||0); });
-    // Supplement work-RVUs for emittable add-on codes missing from
-    // RVU_REFERENCE (CMS CY2025) so the tracker doesn't credit them 0.
-    // 99153 legitimately carries zero physician work RVU.
-    for(const [c,w] of Object.entries({'G0279':0.6, '99152':0.25, '99153':0})){ if(!_RVU_WRVU.has(c)) _RVU_WRVU.set(c, w); }
-  }
-  return _RVU_WRVU;
-}
-function _reportWrvu(text){
-  if(typeof window.codingScore !== 'function') return null;
-  // A per-report engine throw returns null → the row is LEFT unscored (retried
-  // next pass), never persisted as a permanent wrong 0.
-  let r; try{ r = window.codingScore(text); }catch(_){ return null; }
-  const active = (r?.lines || []).filter(ln=>!ln.blocked_by_ncci);
-  const ref = _rvuWrvuMap();
-  if(!active.length || r.review_reasons?.length || active.some(ln=>!ref.has(ln.code))){
+// Work credit uses the documented service date, independent of manual calculator settings.
+const _RS_SCORE_VERSION=2;
+function _reportWrvu(text,serviceDate){
+  if(typeof window.codingScore!=='function') return null;
+  if(!serviceDate) return {wrvu:null,codes:[],needsReview:true};
+  let result;
+  try{ result=window.codingScore(text,{serviceDate,posture:"professional",pos:"facility",qp:false}); }
+  catch(_){ return null; }
+  const active=(result?.lines || []).filter(line=>!line.blocked_by_ncci);
+  if(!active.length || result.review_reasons?.length || active.some(line=>!Number.isFinite(line.work_rvu))){
     return {wrvu:null,codes:[],needsReview:true};
   }
-  let total = 0; const codes = [];
-  active.forEach(ln=>{
-    const w = ref.get(ln.code) || 0;
-    const units = ln.units || 1;
-    // Bilateral work-RVU factor from the authoritative CMS indicator (matches
-    // the engine's $ path): indicator 3 = 2.0×, indicator 1 = 1.5×. Fall back to
-    // 1.5× only if the indicator is unavailable.
-    const _has50 = (ln.modifiers||[]).some(m=>m && m.code==='50');
-    const _bf = (window.BILAT_FACTOR && typeof window.BILAT_FACTOR==='object') ? window.BILAT_FACTOR : {0:1,1:1.5,2:1,3:2,9:1};
-    const _ind = (typeof window.rvuBilatIndicator==='function') ? window.rvuBilatIndicator(ln.code) : undefined;
-    const bilat = _has50 ? ((_ind!=null && _bf[_ind]!=null) ? _bf[_ind] : 1.5) : 1;
-    const lineW = +(w * units * bilat).toFixed(2);
-    total += lineW;
-    codes.push({code: ln.code, short: ln.short||'', wrvu: lineW, units});
+  let total=0;
+  const codes=active.map(line=>{
+    const units=line.units || 1;
+    const bilateral=(line.modifiers || []).some(m=>m.code==="50");
+    const factor=bilateral ? window.BILAT_FACTOR[line.bilateral_indicator] : 1;
+    const work=+(line.work_rvu * units * factor).toFixed(2);
+    total+=work;
+    return {code:line.code,short:line.short || "",wrvu:work,units,fee_release:result.reimbursement.fee_release};
   });
-  return {wrvu: +total.toFixed(2), codes};
+  return {wrvu:+total.toFixed(2),codes};
 }
 
 let _RS_REPORTS = [];           // cached rows (newest first)
@@ -35372,7 +36416,7 @@ async function _rsReportsPull(force){
     // runs on every tab open + 45s poll + realtime tick. It is fetched lazily
     // (only for unscored rows being scored, or the single report a user opens).
     const { data, error } = await sb.from('rs_reports')
-      .select('report_uid, accession, mrn, patient_name, exam, modality, body_part, phys_id, interpreter_raw, wrvu, cpt_codes, score_state, score_version, signed_at, source')
+      .select('report_uid, accession, mrn, patient_name, exam, modality, body_part, phys_id, interpreter_raw, wrvu, cpt_codes, score_state, score_version, service_date, signed_at, source')
       .eq('practice_id', _rsPracticeId())
       .order('signed_at', {ascending:false})
       .limit(3000);
@@ -35389,7 +36433,7 @@ async function _rsReportsPull(force){
 // score still match. A stale, rejected or failed write never advances the cache.
 async function _rsSaveCoding(sb, pid, row, score, reviewed){
   const {data,error} = await sb.rpc('rs_store_report_score',{
-    p_practice:pid, p_uid:row.report_uid, p_text:row.report_text, p_expected_wrvu:row.wrvu,
+    p_practice:pid, p_uid:row.report_uid, p_text:row.report_text, p_expected_service_date:row.service_date, p_expected_wrvu:row.wrvu,
     p_expected_codes:row.cpt_codes, p_expected_version:row.score_version,
     p_version:_RS_SCORE_VERSION, p_wrvu:score.wrvu, p_codes:score.codes, p_reviewed:reviewed
   });
@@ -35410,7 +36454,7 @@ async function _rsScoreUnscored(){
     _rsScoreCursor=rows.length===100 ? rows[rows.length-1].report_uid : null;
     const results=await Promise.allSettled(rows.map(async row=>{
       if(scope!==_rsReadScope()) return false;
-      const score=_reportWrvu(row.report_text || '');
+      const score=_reportWrvu(row.report_text || '',row.service_date);
       if(!score || !await _rsSaveCoding(sb,pid,row,score,false) || scope!==_rsReadScope()) return false;
       const cached=_RS_REPORTS.find(r=>r.report_uid===row.report_uid);
       if(cached) Object.assign(cached,{wrvu:score.wrvu,cpt_codes:score.codes,score_version:_RS_SCORE_VERSION,
@@ -35436,7 +36480,7 @@ async function _rsOpenCodingReview(after=null){
     const {data,error}=await sb.rpc('rs_coding_page',{p_practice:_rsPracticeId(),p_review:true,p_after:after,p_limit:21});
     if(scope!==_rsReadScope() || request!==_rsCodingReviewRequest) return;
     if(error || !Array.isArray(data)) throw Error();
-    const rows=data.slice(0,20).map(row=>({...row,proposed:_reportWrvu(row.report_text || '')}));
+    const rows=data.slice(0,20).map(row=>({...row,proposed:_reportWrvu(row.report_text || '',row.service_date)}));
     _rsCodingReview={rows,after,next:data.length>20?rows[19].report_uid:null,message:rows.length?'':'No reports on this page.'};
   }catch(_){
     if(scope!==_rsReadScope() || request!==_rsCodingReviewRequest) return;
@@ -35467,10 +36511,10 @@ function _rsCodingReviewHtml(){
   const review=_rsCodingReview;
   if(!review) return '<button class="bt bxs" onclick="_rsOpenCodingReview()">Review historical and unresolved scores</button>';
   const label=(wrvu,codes)=>wrvu==null?'Needs coding review':escHtml((codes||[]).map(c=>c.code).join(', '))+' · '+Number(wrvu).toFixed(2)+' wRVU';
-  return '<div class="card"><div class="card-title">Coding review · CMS CY2025</div>'+
+  return '<div class="card"><div class="card-title">Coding review</div>'+
     '<p>Compare stored scores with the current rules. Apply each correction after reviewing the signed report.</p>'+
     (review.message?'<p role="status">'+escHtml(review.message)+'</p>':'')+
-    review.rows.map((r,i)=>'<details><summary>'+escHtml(r.exam||'Signed report')+'</summary><p>Stored: '+label(r.wrvu,r.cpt_codes)+
+    review.rows.map((r,i)=>'<details><summary>'+escHtml(r.exam||'Signed report')+'</summary><p>Service date: '+escHtml(r.service_date||'Missing; correct the source report to score.')+'<br>Stored: '+label(r.wrvu,r.cpt_codes)+
       '<br>Proposed: '+label(r.proposed?.wrvu,r.proposed?.codes)+'</p><pre style="white-space:pre-wrap">'+escHtml(r.report_text||'No report text available.')+
       '</pre>'+(r.proposed?.wrvu!=null?'<button class="bt bxs" onclick="_rsApproveCoding('+i+')" '+(r.saving?'disabled':'')+'>Apply reviewed score</button>':'')+'</details>').join('')+
     (review.next?'<button class="bt bxs" onclick="_rsOpenCodingReview(_rsCodingReview.next)">Next page</button>':'')+
@@ -35702,7 +36746,7 @@ function renderWrvu(){
     <div class="flex" style="gap:4px;flex-wrap:wrap">${periodBtns}</div>
     <div style="font-size:12px;color:var(--txt3)">${escHtml(range.label)} · <span style="color:var(--green-t)">● live</span></div></div>`;
   if(isAdm) html+=_rsCodingReviewHtml();
-  html+='<p class="txt3">Work RVUs use the CMS CY2025 reference (RVU25D). Later service dates use this historical benchmark.</p>';
+  html+='<p class="txt3">Work RVUs use the documented service date and CMS national reference. 2026 uses the matching quarterly release. 2025 uses the October historical benchmark.</p>';
   if(_RS_REPORTS_AT===0){ host.innerHTML=html+`<div class="note ni">Loading signed reports…</div>`; return; }
 
   // Bucket on the viewer's LOCAL calendar date (not the UTC date-slice) so an
@@ -36268,10 +37312,15 @@ function _codingPacsRender(){
 }
 async function _codingPacsPick(el){
   const uid=el&&el.dataset?el.dataset.uid:null; const r=_RS_REPORTS.find(x=>x.report_uid===uid); if(!r) return;
-  const txt=await _rsFetchReportText(uid);   // fetched on demand (not in bulk pull)
+  const scope=_rsReadScope();
+  const txt=await _rsFetchReportText(uid);
+  if(scope!==_rsReadScope()) return;
+  const date=document.getElementById('coding-service-date'), year=document.getElementById('coding-year');
+  if(date) date.value=r.service_date || '';
+  if(year) year.value=(r.service_date||'').slice(0,4);
   const ta=document.getElementById('coding-input'); if(ta) ta.value=txt||'';
   _codingPacsClose();
-  if(typeof window.codingAnalyze==='function'){ try{ window.codingAnalyze(); }catch(_){} }
+  if(typeof window.codingSetConfig==='function') window.codingSetConfig('date');
 }
 
 // ── PACS Connections: ingest endpoint + token (admin) ────────────────────

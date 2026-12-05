@@ -10,7 +10,7 @@ const engine = scripts.find(script => script.includes("window.codingScore = func
 assert.ok(engine, "the shipped browser scorer is present");
 
 function loadScorer(posture = "professional") {
-  const elements = { "coding-posture": { value: posture } };
+  const elements = { "coding-posture": { value: posture }, "coding-year": { value: "2025" } };
   const window = {};
   vm.runInNewContext(engine, { window, document: { getElementById: id => elements[id] } });
   window.codingSetConfig();
@@ -162,4 +162,80 @@ test("guidance and access steps do not become separate diagnostic or filter serv
   assert.deepEqual(activeCodes("PROCEDURE: Diagnostic ultrasound abdomen. Ultrasound-guided abdominal paracentesis.").sort(),["49083","76700"]);
   assert.deepEqual(activeCodes("PROCEDURE: IVC filter removal. A sheath was placed and the filter retrieved intact."),["37193"]);
   assert.deepEqual(activeCodes("EXAM: CT head without contrast; MRI brain with contrast.\nTECHNIQUE: The MRI was canceled before the procedure began."),["70450"]);
+});
+
+test("CMS CY2026 national non-QP and QP prices use the selected component and site",()=>{
+  const text="EXAM: CT head without IV contrast.";
+  const year=2026,pos="office";
+  for(const [posture,nonQP,qp] of [
+    ["professional",39.41,39.61],["technical",67.14,67.47],["global",106.55,107.08]
+  ]){
+    const estimate=score(text,{year,pos,posture}).reimbursement;
+    assert.equal(estimate.total,nonQP,posture);
+    assert.equal(estimate.fee_release,"RVU26D");
+    assert.equal(estimate.conversion_factor,33.4009);
+    assert.equal(score(text,{year,pos,posture,qp:true}).reimbursement.total,qp);
+  }
+  assert.equal(score(text,{year,pos:"facility",posture:"global"}).reimbursement.total,null);
+  const hist=score(text,{year:2025}).reimbursement;
+  assert.equal(hist.total,38.82);
+  assert.equal(hist.conversion_factor,32.3465);
+});
+test("the service date picks an exact quarter and unsupported dates stay unpriced",()=>{
+  const report="EXAM: CT abdomen and pelvis with IV contrast.";
+  for(const [serviceDate,release] of [["2026-01-01","RVU26A"],["2026-04-01","RVU26B"],["2026-07-01","RVU26C"],["2026-10-01","RVU26D"]]){
+    assert.equal(score(report,{serviceDate}).reimbursement.fee_release,release);
+  }
+  for(const options of [{serviceDate:"2026-02-30"},{serviceDate:"2024-11-30"},{year:2027},{year:null}]){
+    const result=score(report,options);
+    assert.deepEqual(Array.from(result.lines,l=>l.code),["74177"]);
+    assert.equal(result.reimbursement.total,null);
+    assert.equal(result.reimbursement.per[0].allowance,null);
+    assert.equal(result.lines[0].work_rvu,null);
+  }
+  assert.equal(score(report,{year:2026,serviceDate:"2025-12-31"}).reimbursement.fee_release,"RVU25D");
+});
+
+test("fee controls update the estimate and code lookup together",()=>{
+  const fields=new Map();
+  const getElementById=id=>{
+    if(!fields.has(id)) fields.set(id,{style:{},value:"",textContent:"",innerHTML:""});
+    return fields.get(id);
+  };
+  const window={};
+  const env=vm.createContext({window,document:{getElementById}});
+  getElementById("coding-input").value="EXAM: CT head without IV contrast.";
+  getElementById("coding-year").value="2026";
+  getElementById("coding-posture").value="professional";
+  getElementById("coding-pos").value="facility";
+  getElementById("rvuref-q").value="70450";
+  vm.runInContext(scripts.find(script=>script.includes("window.RVU_REFERENCE =")),env);
+  vm.runInContext(engine,env);
+  window.codingSetConfig();
+  assert.equal(getElementById("coding-total").textContent,"$39.41");
+  assert.match(getElementById("rvuref-results").innerHTML,/\$39\.41/);
+  getElementById("coding-qp").value="qp";
+  window.codingSetConfig();
+  assert.equal(getElementById("coding-total").textContent,"$39.61");
+  getElementById("coding-service-date").value="2026-04-12";
+  window.codingSetConfig("date");
+  assert.match(getElementById("coding-fee-caption").textContent,/RVU26B/);
+  getElementById("coding-year").value="2025";
+  window.codingSetConfig("year");
+  assert.equal(getElementById("coding-service-date").value,"");
+  assert.equal(getElementById("coding-qp").disabled,true);
+  assert.equal(getElementById("coding-total").textContent,"$38.82");
+  getElementById("coding-service-date").value="2027-01-01";
+  window.codingSetConfig("date");
+  assert.equal(getElementById("coding-total").textContent,"Fee unavailable");
+  assert.match(getElementById("rvuref-profile").textContent,/Unsupported fee year 2027/);
+  assert.doesNotMatch(getElementById("rvuref-results").innerHTML,/\$[\d.]+/);
+});
+test("site and component restrictions survive a single diagnostic or surgical estimate",()=>{
+  const report="PROCEDURE: Liver biopsy.";
+  assert.equal(score(report,{year:2026,pos:"facility",posture:"professional"}).reimbursement.total,76.49);
+  assert.equal(score(report,{year:2026,pos:"office",posture:"professional"}).reimbursement.total,287.92);
+  assert.equal(score(report,{year:2026,pos:"office",posture:"technical"}).reimbursement.total,null);
+  const cta="EXAM: CTA head with IV contrast.";
+  assert.equal(score(cta,{year:2026,pos:"office",posture:"global"}).reimbursement.total,259.52);
 });
