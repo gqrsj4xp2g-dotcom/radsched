@@ -10182,6 +10182,7 @@ try{
 }catch(_){}
 const _ALLOW_LEGACY_AUTH=false; // disable legacy plaintext local auth by default
 const _TABLE='radscheduler'; // table name in Supabase
+let _practiceGeneration=0;  // invalidates outstanding work even after A → B → A
 let _ROW_ID='main';          // set at login to the user's practiceId
 let _MFA_STATUS={loaded:false,currentLevel:'unknown',nextLevel:'unknown',verified:false,unavailable:false,factors:[],message:''};
 
@@ -10671,6 +10672,7 @@ const _PERSISTED_KEYS = [
 // makes the payload deterministic regardless of when the field was
 // introduced relative to an older snapshot.
 function _buildPersistedPayload(pathKind){
+  if(S._newerSchemaVersion) throw new Error('Reload RadScheduler before saving or exporting this newer practice format.');
   const out = {};
   for(const entry of _PERSISTED_KEYS){
     if(entry.scope === 'online-only' && pathKind !== 'online') continue;
@@ -12707,6 +12709,7 @@ const _pendingBackupRestores = new Map();
 // to proceed if the user isn't admin or if the payload validation fails.
 async function restoreFromBackup(backupId){
   if(!_adminOnly('restore from backup')) return false;
+  if(S._newerSchemaVersion){ alert('Reload RadScheduler before restoring this newer practice format.'); return false; }
   if(!_supabase){ alert('Supabase not configured.'); return false; }
   if(!backupId){ alert('Missing backup id.'); return false; }
   if(_isSaving || _hasUnsavedChanges || _saveConflict){
@@ -12714,6 +12717,7 @@ async function restoreFromBackup(backupId){
     return false;
   }
   const draftRevision = _dirtySeq;
+  const generation = _practiceGeneration;
   const practice = _ROW_ID;
   const actor = CU?.id || CU?.email;
   const retryKey = 'rs.restore.' + JSON.stringify([actor, practice, backupId]);
@@ -12736,6 +12740,7 @@ async function restoreFromBackup(backupId){
     // 1. Pull the backup row.
     const { data, error } = await _supabase.from(_BACKUP_TABLE)
       .select('data').eq('practice_id', practice).eq('id', backupId).single();
+    if(generation !== _practiceGeneration) return false;
     if(error) throw error;
     if(!data?.data) throw new Error('Backup row is empty.');
     // 2. Parse + validate. We do NOT just blindly upsert — running through
@@ -12777,7 +12782,7 @@ async function restoreFromBackup(backupId){
       `The service saves a pre-restore snapshot. Swap requests, on-call acknowledgements, private chat and other separate tables keep their current state.`
     );
     if(!ok) return false;
-    if(practice !== _ROW_ID || actor !== (CU?.id || CU?.email)) throw new Error('The active practice or user changed.');
+    if(generation !== _practiceGeneration || practice !== _ROW_ID || actor !== (CU?.id || CU?.email)) return false;
     if(_dirtySeq !== draftRevision || _isSaving || _hasUnsavedChanges || _saveConflict) throw new Error('The local schedule changed during review. Save it and confirm again.');
     _pendingBackupRestores.set(retryKey, retry);
     try{ sessionStorage.setItem(retryKey,JSON.stringify(retry)); }catch(_){}
@@ -12795,7 +12800,7 @@ async function restoreFromBackup(backupId){
     }
     _pendingBackupRestores.delete(retryKey);
     try{ sessionStorage.removeItem(retryKey); }catch(_){}
-    if(practice !== _ROW_ID || actor !== (CU?.id || CU?.email)) return true;
+    if(generation !== _practiceGeneration || practice !== _ROW_ID || actor !== (CU?.id || CU?.email)) return true;
     if(_dirtySeq !== draftRevision || _isSaving || _hasUnsavedChanges || _saveConflict){
       _onSaveConflict(result.savedAt || result.payload._dbSavedAt, 'restore-backup');
       alert('The restore committed. Edits made during the restore are still in this tab. Review the save conflict before continuing.');
@@ -13195,6 +13200,24 @@ function _undoSnapshot(label){
 // fill the ring; entries the re-sync's own repairs pushed during this apply
 // (states partway through the repair; _undoResyncAt) are replaced by it too.
 let _undoResyncAt = 0;   // set when _resyncAllHolidaysCore starts
+function _resetPracticeSession(){
+  ++_practiceGeneration;
+  ++_saveAttemptId;
+  clearTimeout(_saveTimeout); clearTimeout(_saveWatchdog);
+  _saveTimeout = _saveWatchdog = null;
+  _isSaving = _followUpRequested = _hasUnsavedChanges = _userEditPending = false;
+  _casStampRetried = false;
+  S._remoteSavedAt = S._lastSaved = null;
+  S._lastLocalChange = 0;
+  _undoStack.length = _redoStack.length = 0;
+  _undoSuppressNext = _undoPreEntry = false;
+  _undoLastSnapAt = _undoResyncAt = 0;
+  _serLast = Object.create(null);
+  _rsPatch.idx = _rsPatch.src = null;
+  delete S._newerSchemaVersion;
+  _updateUndoUI();
+}
+
 function _undoBaseline(){
   if(_isRestoring) return;
   const since = _undoResyncAt; _undoResyncAt = 0;
@@ -13878,6 +13901,7 @@ function triggerSave(){
 // serialize the signed-in page's rendered DOM, login fields, or auth tokens.
 function downloadPrivateBackup(){
   if(!_adminOnly('download a private practice backup')) return false;
+  if(S._newerSchemaVersion){ alert('Reload RadScheduler before exporting this newer practice format.'); return false; }
   const blob = new Blob([_buildSaveHTML()],{type:'text/html'});
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -14511,7 +14535,9 @@ function _hydrateUserFromSession(sbUser){
   let u=USERS.find(x=>x.email===email);
   // Practice assignment is security-sensitive and comes only from server-issued
   // app_metadata. User-editable metadata must never steer tenant selection.
-  _ROW_ID = appMeta.practiceId || '__unassigned__';
+  const practiceId = appMeta.practiceId || '__unassigned__';
+  if(practiceId !== _ROW_ID || (CU && CU.email !== email)) _resetPracticeSession();
+  _ROW_ID = practiceId;
   _PRACTICE_ID = _ROW_ID;
   // Remember for pre-login preloads (see _preloadUsers) so the login screen
   // reads THIS practice's row next time, not the hardcoded 'main' row.
@@ -14834,7 +14860,7 @@ async function doLogout(){
     clearTimeout(_fsWriteTimer); _fsWriteTimer=null;
   }
   _fsDetach();
-  _saveAttemptId++;
+  _resetPracticeSession();
   _isSaving=false; _hasUnsavedChanges=false;
   _clearSaveConflict('logout');   // rs-v125: no banner / gate carried into the next sign-in
   // A1 fix (security audit): leader-election heartbeats and the
@@ -15200,10 +15226,9 @@ function _runMigrations(d){
   let cur = +d._schemaVersion || 0;
   if(cur === _SCHEMA_VERSION) return d;
   if(cur > _SCHEMA_VERSION){
-    // Forward-incompatible payload (saved by a NEWER client). Don't
-    // refuse — the validator below patches unknown fields harmlessly —
-    // but log so admins on old caches can see why state may look odd.
-    console.warn(`[RS] Payload schema v${cur} is newer than client v${_SCHEMA_VERSION}; preserving unknown fields`);
+    // The viewer can read known fields. This build must never serialize an
+    // incomplete copy back over a newer schema. _applyRemoteData locks saves.
+    console.warn(`[RS] Payload schema v${cur} requires a newer client for editing`);
     return d;
   }
   for(const m of _MIGRATIONS){
@@ -15407,6 +15432,10 @@ function _applyRemoteData(d, replaceDraft=false){
   if(validation.problems.length && typeof _logError === 'function'){
     _logError('_applyRemoteData', `Patched ${validation.problems.length} schema issue(s)`, validation.problems);
   }
+  if(Number(d._schemaVersion) > _SCHEMA_VERSION){
+    S._newerSchemaVersion = Number(d._schemaVersion);
+    _updateSaveUI('Reload RadScheduler before editing this newer practice format.', 'var(--red-t)');
+  }
   // The server revision is the CAS baseline. Wall clocks do not establish
   // whether it contains our draft. Preserve pending edits until the existing
   // save/conflict flow acknowledges them or the user chooses "Load latest".
@@ -15429,8 +15458,7 @@ function _applyRemoteData(d, replaceDraft=false){
   // siteCaps, shiftSubNeeds, cellNotes, physicianPairRules) — those
   // loaded empty on every fresh boot and the next save persisted the empties,
   // wiping the data for the whole practice. Save and load MUST share the manifest.
-  const _APPLY_SPECIAL = new Set(['siteSlots','siteSlotsSubs','irGroups','irSlots',
-    'irShiftSlots','irShiftSlotLabels','siteSlotLabels','shiftPickGroups','wkndNeeds','holNeeds',
+  const _APPLY_SPECIAL = new Set(['irGroups','shiftPickGroups',
     'cfg','vacPicking','driveTimes','tumorBoards','clinics','publishLog','nextId']);
   for(const entry of _PERSISTED_KEYS){
     const k = entry.key;
@@ -15446,23 +15474,6 @@ function _applyRemoteData(d, replaceDraft=false){
       S[k]=d[k];
     }
   }
-  if(d.siteSlots)Object.assign(S.siteSlots,d.siteSlots);
-  // Prune legacy hospital-site Home keys. Older practice snapshots populated
-  // "CHN|1|Home" etc., which are no longer configurable from the UI and
-  // would be dead data. Only keep Home keys under "At Home / Remote".
-  Object.keys(S.siteSlots).forEach(k => {
-    if(k.includes('|Home') && !k.startsWith('At Home / Remote|')){
-      delete S.siteSlots[k];
-    }
-  });
-  // Same cleanup for per-sub breakdown keys
-  if(!S.siteSlotsSubs) S.siteSlotsSubs = {};
-  if(d.siteSlotsSubs) Object.assign(S.siteSlotsSubs, d.siteSlotsSubs);
-  Object.keys(S.siteSlotsSubs).forEach(k => {
-    if(k.includes('|Home') && !k.startsWith('At Home / Remote|')){
-      delete S.siteSlotsSubs[k];
-    }
-  });
   if(Array.isArray(d.irGroups)){
     S.irGroups = d.irGroups.slice();
   } else {
@@ -15480,19 +15491,7 @@ function _applyRemoteData(d, replaceDraft=false){
     });
     S.irGroups = seeded;
   }
-  if(d.irSlots)Object.assign(S.irSlots,d.irSlots);
-  if(d.irShiftSlots)Object.assign(S.irShiftSlots,d.irShiftSlots);
-  if(d.irShiftSlotLabels){
-    if(!S.irShiftSlotLabels) S.irShiftSlotLabels = {};
-    Object.assign(S.irShiftSlotLabels, d.irShiftSlotLabels);
-  }
-  if(d.siteSlotLabels){
-    if(!S.siteSlotLabels) S.siteSlotLabels = {};
-    Object.assign(S.siteSlotLabels, d.siteSlotLabels);
-  }
   if(Array.isArray(d.shiftPickGroups)) S.shiftPickGroups = d.shiftPickGroups.slice();
-  if(d.wkndNeeds)Object.assign(S.wkndNeeds,d.wkndNeeds);
-  if(d.holNeeds){S.holNeeds=S.holNeeds||{};Object.assign(S.holNeeds,d.holNeeds);}
   if(d.cfg){
     Object.assign(S.cfg,d.cfg);
     // A blob saved without the DR weekend yearly cap (an older build removed it
@@ -15814,7 +15813,7 @@ function _bcChannelName(){
 
 function _bcSend(msg){
   if(!_bc) return;
-  try{ _bc.postMessage(msg); }catch(_){}
+  try{ _bc.postMessage({...msg, practiceId:_ROW_ID}); }catch(_){}
 }
 
 function _runLeaderElection(){
@@ -16096,8 +16095,11 @@ function _initLeaderElection(){
     _startRealtimeAndPoll();
     return;
   }
+  const channel = _bc;
   _bc.onmessage = (ev) => {
+    if(_bc !== channel) return; // a queued event from a closed channel
     const m = ev.data || {};
+    if(m.practiceId && m.practiceId !== _ROW_ID) return;
     if(m.type === 'heartbeat'){
       if(m.tabId && m.tabId !== _TAB_ID){
         _knownTabs.set(m.tabId, Date.now());
@@ -18581,13 +18583,13 @@ async function switchPractice(id,name){
       return false;
     }
     const revision = _dirtySeq;
-    const origin = _ROW_ID;
+    const generation = _practiceGeneration;
     const d = await _pullFromSupabase(id);
     if(!d || !Array.isArray(d.physicians) || !Array.isArray(d.sites)){
       _toast('Could not load the selected practice. The current practice is still open.', 'warn');
       return false;
     }
-    if(!CU || _ROW_ID !== origin || _dirtySeq !== revision || _hasUnsavedChanges || _isSaving || _saveConflict){
+    if(!CU || _practiceGeneration !== generation || _dirtySeq !== revision || _hasUnsavedChanges || _isSaving || _saveConflict){
       _toast('The current practice changed while switching. Save your work and try again.', 'warn');
       return false;
     }
@@ -18597,8 +18599,8 @@ async function switchPractice(id,name){
     _fsDetach();
     _clearPrivateChat();
     _clearSaveConflict('switch-practice');
+    _resetPracticeSession();
     committing = true;
-    S._lastLocalChange = 0;
     _isRestoring=true;
     // 4. Clear per-practice in-memory state (users from previous practice must not leak)
     if(typeof _rsTeardown === 'function') _rsTeardown();   // reports/peer realtime+caches are per-practice
@@ -18610,7 +18612,6 @@ async function switchPractice(id,name){
     if(CU) USERS.push(CU); // keep the logged-in user so auth still resolves
     _resetPersistedState();
     S.swapRequests=[]; S.onCallAcks=[];
-    S._remoteSavedAt=null; S._lastSaved=null;
     // #17 canonical cutover: reset the table-cache gates so the new practice's
     // swaps/acks/comm-prefs reload from their rs_* tables (A→B→A same-session
     // switches would otherwise serve practice-A's stale caches).
@@ -59495,6 +59496,11 @@ function _renderLastSavedAge(){
   const si = document.getElementById('save-indicator');
   if(!si) return;
   // If a transient state message is showing, leave it alone
+  if(typeof S !== 'undefined' && S._newerSchemaVersion){
+    si.textContent='Reload RadScheduler before editing this newer practice format.';
+    si.style.color='var(--red-t)';
+    return;
+  }
   if(si.dataset.transient === '1') return;
   if(typeof S === 'undefined' || !S._lastSaved){
     si.textContent = '';
@@ -61958,6 +61964,11 @@ function _updateSaveUI(text,color){
   const si=document.getElementById('save-indicator');
   if(!si)return;
   const myToken = ++_saveUiToken;
+  if(S._newerSchemaVersion){
+    si.dataset.transient='0';
+    _renderLastSavedAge();
+    return;
+  }
   // UX cleanup: skip the brief "✓ Synced" flash. The persistent
   // "Saved Xs ago" text from _renderLastSavedAge already tells the
   // user their data is current. Only flash for in-flight saves and
@@ -62068,10 +62079,10 @@ async function _pullSavedAt(rowId){
 }
 async function _pullFromSupabase(practiceId=_ROW_ID){
   if(!_initSupabase())return null;
+  const generation = _practiceGeneration;
   try{
-    const origin = _ROW_ID;
     const {data,error}=await _supabase.from(_TABLE).select('data,saved_at').eq('id',practiceId).single();
-    if(_ROW_ID !== origin) return null; // A late response belongs to the previous practice.
+    if(generation !== _practiceGeneration) return null; // Includes switching away and back to the same row.
     if(error&&error.code!=='PGRST116')throw error;
     _pullFailCount = 0; // success — reset counter
     _lastPullFailed = false;  // definitive answer (row present OR confirmed absent)
@@ -62081,6 +62092,7 @@ async function _pullFromSupabase(practiceId=_ROW_ID){
     _rsRowText.set(parsed, data.data);   // rs-v149 Patch saves: the row's exact text
     return parsed;
   }catch(e){
+    if(generation !== _practiceGeneration) return null;
     _lastPullFailed = true;
     _pullFailCount++;
     console.error('[RS] Pull failed:',e);
@@ -62325,7 +62337,7 @@ async function _rsSaveRow(rowId, ser, expected, live){
       return { data: null, error: { code: '', message: 'this save was superseded by a newer one (save watchdog); its full save is not sent' } };
     }
     const r = await full();
-    if(strike && r && !r.error && r.data && r.data.ok === true) _rsPatchStrike();
+    if(strike && (typeof live !== 'function' || live()) && r && !r.error && r.data && r.data.ok === true) _rsPatchStrike();
     return r;
   };
   if(_rsPatch.off || expected == null || typeof crypto === 'undefined' || !crypto.subtle) return full();
@@ -62337,11 +62349,16 @@ async function _rsSaveRow(rowId, ser, expected, live){
   if(pBytes * 2 > ser.text.length) return full();
   let sha = null;
   try{ sha = await _rsSha256Hex(ser.text); }catch(_){}
+  if(typeof live === 'function' && !live()) return {data:null,error:{message:'Save superseded during checksum'}};
   if(!sha) return full();
   let res;
   try{
     res = await _supabase.rpc('rs_patch_practice_cas', { p_practice: rowId, p_patch: patch, p_expected_saved_at: expected, p_expected_sha256: sha });
   }catch(e){ res = { data: null, error: e }; }
+  if(typeof live === 'function' && !live()){
+    _syncNote('patch.superseded', {why:'response'});
+    return res; // do not retry or change the new session's patch state
+  }
   const err = res && res.error, d = res && res.data;
   if(err){
     if(_rsPatchMissing(err, res)){
@@ -62595,10 +62612,13 @@ async function _resolveConflictLoadLatest(opts){
 let _isSaving=false;
 let _saveAttemptId=0;
 let _saveWatchdog=null;     // Timer that force-clears _isSaving if a push hangs.
-let _pushGen=0;             // rs-v149 speed work: numbers pushes; the watchdog bumps it when it gives up on one
 let _consecutiveSaveFails=0; // Backoff state for the retry loop below.
 const _SAVE_TIMEOUT_MS = 30000; // Supabase-default-ish; if a push exceeds this we give up.
 async function _pushToSupabase(){
+  if(S._newerSchemaVersion){
+    _updateSaveUI('Reload RadScheduler before saving this newer practice format.', 'var(--red-t)');
+    return false;
+  }
   // AUDIT FIX (2026-07): never push without an authenticated user. The table
   // grants writes to the `authenticated` role only, so an anon client (before
   // sign-in) always gets 42501 "permission denied" — and the failure→retry
@@ -62651,11 +62671,6 @@ async function _pushToSupabase(){
   const _seqAtStart = _dirtySeq;
   const actor = CU.id;
   const active = () => attempt === _saveAttemptId && _ROW_ID === _pushRowId && CU?.id === actor;
-  // rs-v149 speed work: this push's number. When the watchdog below gives up on it (and a
-  // newer push takes over), it sends no further request (the fallback full save
-  // in _rsSaveRow) and its `finally` leaves the newer push's lock alone.
-  const _gen = ++_pushGen;
-  const _isCurrent = () => _gen === _pushGen && active();
   // Watchdog: if the underlying Supabase fetch hangs (mobile carrier captive
   // portal, dead TCP socket, etc.), `await` never resolves and the .finally
   // never runs — so `_isSaving` would be stuck `true` forever and every
@@ -62666,7 +62681,6 @@ async function _pushToSupabase(){
     if(_isSaving && active()){
       _saveAttemptId++;  // A tardy result must not change another attempt's baseline or lock.
       console.warn('[RS] _pushToSupabase: watchdog timeout — clearing save lock');
-      _pushGen++;   // rs-v149 speed work: this push is given up on (see _isCurrent)
       _isSaving = false;
       _hasUnsavedChanges = true;
       _updateSaveUI('⚠ Save timed out — retrying','var(--red-t)');
@@ -62864,7 +62878,7 @@ async function _pushToSupabase(){
     // rs-v149 speed work: rs_patch_practice_cas with only what changed when it
     // can, else (and after a mismatch or an error) rs_save_practice_cas with
     // payload.data — same compare-and-swap, same result shape (Patch saves).
-    const {data:_cas,error}=await _rsSaveRow(_pushRowId, _ser, _baseRemoteSavedAt, _isCurrent);
+    const {data:_cas,error}=await _rsSaveRow(_pushRowId, _ser, _baseRemoteSavedAt, active);
     if(!active()) return false;
     if(error)throw error;
     if(!_cas?.ok){
@@ -63011,7 +63025,7 @@ async function _pushToSupabase(){
     // rs-v149 speed work: a push the watchdog gave up on no longer owns the lock
     // — a newer push may be in the air. Releasing it here let a third push start
     // beside that one with the same baseline (a needless conflict).
-    if(_isCurrent()){
+    if(active()){
       _isSaving=false;
       clearTimeout(_saveWatchdog); _saveWatchdog = null;
       // If a mutation landed while this save was in-flight, schedule a follow-up push

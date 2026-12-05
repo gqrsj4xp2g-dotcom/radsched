@@ -13,7 +13,7 @@ function fixture() {
   const backup = {practice_id:'A',id:'picked',data:JSON.stringify({physicians:[],drShifts:[{id:1}]})};
   function newTab() {
     const ctx = {
-      _adminOnly: () => true, _ROW_ID:'A', CU:{id:'actor'}, _BACKUP_TABLE:'radscheduler_backups',
+      _adminOnly: () => true, _ROW_ID:'A', _practiceGeneration:0, CU:{id:'actor'}, _BACKUP_TABLE:'radscheduler_backups',
       S:{_remoteSavedAt:'2026-01-01T00:00:00Z'}, _dirtySeq:0, _hasUnsavedChanges:false, _isSaving:false, _saveConflict:null,
       confirm:()=>true, alert:msg=>alerts.push(msg), _clearSaveConflict(){}, _onSaveConflict:(stamp)=>conflicts.push(stamp),
       _applyRemoteData:payload=>applied.push(payload), crypto:{randomUUID}, console:{error(){},warn(){}},
@@ -72,4 +72,16 @@ test('edits made while restore is committing survive for conflict review',async(
   assert.equal(await tab.restoreFromBackup('picked'),true);
   assert.equal(state.applied.length,0);
   assert.deepEqual(state.conflicts,['new']);
+});
+
+
+test('a restore committed before returning to the same practice cannot replace the new session',async()=>{
+  const state=fixture(), tab=state.newTab();
+  tab._invokeEdgeFn=async()=>{
+    tab._practiceGeneration+=2;
+    return {ok:true,savedAt:'old response',payload:{drShifts:[{id:2}],_dbSavedAt:'old response'}};
+  };
+  assert.equal(await tab.restoreFromBackup('picked'),true);
+  assert.equal(state.applied.length,0);
+  assert.equal(state.conflicts.length,0);
 });
