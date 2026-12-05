@@ -59,11 +59,12 @@ function p1Install() {
   const KEYS = ['holidayDefs', 'holidays', 'irCalls', 'irShifts', 'drShifts', 'weekendCalls'];
   P.snap = () => JSON.stringify(KEYS.map(k => S[k]));
   // what a load / an update from another device does
-  P.load = function (mutate) {
+  P.load = async function (mutate) {
+    await window.__rsMockSupabase.__flushFixtureEdits();
     const d = {}; _PERSISTED_KEYS.forEach(k => { if (S[k.key] !== undefined) d[k.key] = clone(S[k.key]); });
     if (mutate) mutate(d);
-    S._lastLocalChange = 0; S._lastSaved = new Date(); d.savedAt = new Date(Date.now() + 60000 + (P._n = (P._n || 0) + 1000)).toISOString();
-    const q0 = _dirtySeq, s0 = P.snap(); _applyRemoteData(d);
+
+    const q0 = _dirtySeq, s0 = P.snap(); window.__rsMockSupabase.__deliverRevision(d);
     return { saves: _dirtySeq - q0, same: P.snap() === s0 };
   };
   P.nav = async tab => { nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]')); await wait(20); if (tab) holTab(tab); await wait(10); };
@@ -107,11 +108,11 @@ test('A1-15: applying a draw previewed before the slot was filled — on another
     const holders = () => [...new Set(S.holidays.map(h => h.physId))];
     // 1. another device assigns the whole block while the preview is on screen; its save arrives here
     P.build({ defs });
-    await P.nav('autoassign'); P.load();
+    await P.nav('autoassign'); await P.load();
     const pv = P.draw(2027, 'IR-South');
     out.drawn = pv.length;
     const other = [1, 2, 3].find(id => id !== pv[0].physId);
-    P.load(d => { rows.forEach(h => d.holidays.push(Object.assign({}, h, { physId: other }))); });
+    await P.load(d => { rows.forEach(h => d.holidays.push(Object.assign({}, h, { physId: other }))); });
     const s0 = P.snap(), q0 = _dirtySeq;
     await P.apply();
     out.remote = { kept: holders().join() === String(other), same: P.snap() === s0, saves: _dirtySeq - q0, box: P.box(), applyShown: document.getElementById('haa-apply-wrap').style.display, preview: _holRandomPreview.length };
@@ -153,10 +154,10 @@ test('A1-10: a pool with two holiday slots is filled additively — both drawn p
     const pv = P.draw(2027, 'IR-South');
     await P.apply();
     out.both = { drawn: pv.map(a => a.physId).sort(), holders: holders(), rowsEach: holders().map(id => S.holidays.filter(h => h.physId === id).length), next: P.draw(2027, 'IR-South').length,
-      undoSteps: _undoStack.length, reload: P.load() };
+      undoSteps: _undoStack.length, reload: await P.load() };
     // one slot held by physician 1: the draw for the second slot keeps them
     P.build({ defs, rows });
-    await P.nav('autoassign'); P.load();
+    await P.nav('autoassign'); await P.load();
     const pv2 = P.draw(2027, 'IR-South');
     await P.apply();
     out.second = { drawn: pv2.map(a => a.physId), holders: holders(), firstRows: S.holidays.filter(h => h.physId === 1).length, next: P.draw(2027, 'IR-South').length };
@@ -185,7 +186,7 @@ test('F02: a physician with DR and IR FTE who holds a block for their IR group i
       // DR pool = 206 and 207 only; 207 is away over both holidays, so 206 is the only DR candidate
       P.build({ mixed: [206, 207], dr: 0, needs: { '': { day: 1, swing: 0 } }, defs, gap, vac: [{ id: 880001, physId: 207, start: '2027-07-01', end: '2027-07-10', type: 'Vacation' }] });
       P.hold('Independence Day', 2027, 206, 'IR-South');                     // live: 206 holds Jul 3–5 for IR South
-      await P.nav('autoassign'); P.load();
+      await P.nav('autoassign'); await P.load();
       const s0 = P.snap(), q0 = _dirtySeq;
       const pv = P.draw(2027, 'DR');
       const res = { pool: _holPoolPhysicians('DR').map(p => p.id), drawn: pv.map(a => `${a.name}:${a.physId}`), box: P.box(), previewWrote: P.snap() !== s0 || _dirtySeq !== q0 };

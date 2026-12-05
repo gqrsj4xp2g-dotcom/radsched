@@ -700,12 +700,15 @@ test('a physician tab keeps no copy of the practice text after a load', async ({
     d.cellNotes = { '2027-01-01': 'x'.repeat(500_000) };
     mock.__rows.push({ id: 'main', data: JSON.stringify(d), saved_at: d.savedAt });
     _pullFromSupabase = window.__realPull;
-    S._lastLocalChange = 0;
-    _applyRemoteData(await _pullFromSupabase());
+    triggerSave(); // a local physician-side refresh cannot create a practice-blob draft
+    const dirty = _hasUnsavedChanges;
+    const applied = _applyRemoteData(await _pullFromSupabase());
     const pushed = await _pushToSupabase();                  // a non-admin never pushes the blob
-    return { admin: _isAdminOrSU(), pushed, loaded: (S.cellNotes['2027-01-01'] || '').length, stats: rsPatchStats() };
+    return { admin: _isAdminOrSU(), dirty, applied, pushed, loaded: (S.cellNotes?.['2027-01-01'] || '').length, stats: rsPatchStats() };
   });
   expect(r.admin).toBe(false);
+  expect(r.dirty).toBe(false);
+  expect(r.applied).toBe(true);
   expect(r.pushed).toBe(false);
   expect(r.loaded).toBe(500_000);
   expect(r.stats).toMatchObject({ indexed: false, pending: false });

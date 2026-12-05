@@ -7,7 +7,7 @@ function renderHolCounter(){
   if(yrEl){
     const curSel=yrEl.value;
     const defYears=(S.holidayDefs||[]).map(d=>d.year).filter(Boolean);
-    const holYears=(S.holidays||[]).map(h=>h.year).filter(Boolean);
+    const holYears=(S.holidays||[]).map(h=>_holRowYear(h)).filter(Boolean);
     const curYr=new Date().getFullYear();
     const allYrs=[...new Set([...defYears, ...holYears, curYr-1, curYr, curYr+1, curYr+2])]
       .filter(Boolean).sort((a,b)=>b-a); // newest first
@@ -23,9 +23,10 @@ function renderHolCounter(){
   const yr  = document.getElementById('hcy')?.value || 'all';
 
   // All years present in data
-  const allYears = [...new Set(S.holidays.map(h => h.year))].filter(Boolean).sort();
+  // The Year an assignment counts under (_holRowYear): a New Year's counts under the year that is ending.
+  const allYears = [...new Set(S.holidays.map(h => _holRowYear(h)))].filter(Boolean).sort();
   const filtered = S.holidays.filter(h =>
-    (grp === 'ALL' || h.group === grp) && (yr === 'all' || h.year === +yr));
+    (grp === 'ALL' || h.group === grp) && (yr === 'all' || _holRowYear(h) === +yr));
 
   if(!filtered.length){
     document.getElementById('hol-counter').innerHTML =
@@ -35,13 +36,14 @@ function renderHolCounter(){
 
   // Physician pool by filter
   const physicians = S.physicians.filter(p => {
-    if(grp === 'ALL')       return p.drFte > 0 || p.irFte > 0;
+    if(grp === 'ALL')       return p.drFte > 0 || _irCallPhys(p);   // rs-v144 fix stage: call-FTE-only physicians too (as IR-<group>)
     if(grp === 'DR')        return p.drFte > 0 && p.role !== 'IR';
     // Generic IR-<groupName> match — e.g. "IR-North", "IR-Pediatric", etc.
     // Replaces the old hardcoded 'IR-North' / 'IR-South' conditions so any
     // admin-added IR group works here without code changes.
     const m = /^IR-(.+)$/.exec(grp);
-    if(m) return p.irFte > 0 && p.irGroup === m[1];
+    // Call FTE by group (p.irCallFte): someone with rows is in the pools they take call in.
+    if(m) return _cfteRowsOf(p) ? _callGroupsIn(p, '', '').includes(m[1]) : (p.irFte > 0 && p.irGroup === m[1]);
     return false;
   });
 
@@ -60,14 +62,17 @@ function renderHolCounter(){
   // Deduplicate to blocks: name+year+group+physId = 1 assignment regardless of dates
   const seen=new Set();
   filtered.forEach(h => {
-    const key=`${h.physId}|${h.name}|${h.year}|${h.group}`;
+    // New Year's Eve, New Year's Day, "NY" and New Year's are one holiday (rs-v140): two pieces of
+    // one New Year held by one physician are one holiday call, and they share one line of history.
+    const _hn=_holCountName(h.name), _hy=_holRowYear(h);
+    const key=`${h.physId}|${_hn}|${_hy}|${h.group}`;
     if(seen.has(key)) return;
     seen.add(key);
     if(!data[h.physId]) data[h.physId] = {total:0, byYear:{}, byHol:{}, byGroup:_emptyByGroup()};
     const d = data[h.physId];
     d.total++;
-    d.byYear[h.year] = (d.byYear[h.year]||0) + 1;
-    d.byHol[h.name]  = (d.byHol[h.name]||0) + 1;
+    d.byYear[_hy] = (d.byYear[_hy]||0) + 1;
+    d.byHol[_hn]  = (d.byHol[_hn]||0) + 1;
     // Unknown group? Init lazily so legacy data with unexpected group values doesn't crash
     if(d.byGroup[h.group] === undefined) d.byGroup[h.group] = 0;
     d.byGroup[h.group] = (d.byGroup[h.group]||0) + 1;
@@ -93,52 +98,32 @@ function renderHolCounter(){
     const groupsToConsider = grp==='ALL'
       ? ['DR', ...getIRGroups().map(g => 'IR-'+g)]
       : [grp];
+    // rs-v144: the SAME figures as the Auto-Assign tab's Career Balance and the draw's weights
+    // (_holCareerData: daytime DR FTE pool, FTE on staff that year, one call per holder per holiday).
+    // This tab worked them out on its own — plain DR FTE, another pool — and the two disagreed.
     groupsToConsider.forEach(g=>{
-      const poolPhys = physicians.filter(p=>{
-        if(g==='DR') return p.drFte>0 && p.role!=='IR';
-        // Generic IR-<groupName> filter
-        const mm = /^IR-(.+)$/.exec(g);
-        if(mm) return p.irFte>0 && p.irGroup===mm[1];
-        return false;
-      });
-      const gFteTot = poolPhys.reduce((s,p)=>s+(g==='DR'?p.drFte:p.irFte), 0) || 1;
-      allYears.forEach(year=>{
-        // Total slots for this group in this year = distinct (defName+physId) from S.holidays for that group/year
-        const slotsThisYear = new Set(
-          S.holidays.filter(h=>h.group===g && h.year===year).map(h=>`${h.name}|${h.physId}`)
-        ).size;
-        if(!slotsThisYear) return;
-        poolPhys.forEach(p=>{
-          const myFte = g==='DR' ? p.drFte : p.irFte;
-          const fairShare = slotsThisYear * (myFte / gFteTot);
-          const actual = (new Set(
-            S.holidays.filter(h=>h.group===g && h.year===year && h.physId===p.id).map(h=>h.name)
-          )).size;
-          if(fairByPhys[p.id]){
-            fairByPhys[p.id].actTot += actual;
-            fairByPhys[p.id].fairTot += fairShare;
-            fairByPhys[p.id].bal += (actual - fairShare);
-          }
-        });
+      _holCareerData(g).forEach(cd=>{
+        const f=fairByPhys[cd.p.id]; if(!f) return;
+        f.actTot += cd.actTot; f.fairTot += cd.fairTot; f.bal += cd.balance;
       });
     });
   }
 
-  let html = `<div class="g3" style="margin-bottom:12px">
-    <div class="met"><div class="met-lbl">Total Assignments</div>
-      <div class="met-val">${filtered.length}</div></div>
+  let html = `<div class="g3 mb12" >
+    <div class="met"><div class="met-lbl" title="Holiday calls: one per physician per holiday, however many days the block has">Total Assignments</div>
+      <div class="met-val">${seen.size}</div></div>
     <div class="met"><div class="met-lbl">Avg per Physician</div>
       <div class="met-val">${avgTotal}</div></div>
     <div class="met"><div class="met-lbl">Range (min–max)</div>
       <div class="met-val" style="font-size:16px">${minTotal}–${maxTotal}</div></div>
   </div>`;
 
-  html += `<div style="overflow-x:auto"><table><thead><tr>
+  html += `<div class="scroll-x"><table><thead><tr>
     <th>Physician</th>
-    ${grp === 'ALL' ? '<th>DR</th><th>IR N</th><th>IR S</th>' : ''}
-    ${showYears ? allYears.map(y => `<th style="text-align:center">${y}</th>`).join('') : ''}
+    ${grp === 'ALL' ? '<th>DR</th>' + getIRGroups().map(g => `<th>IR ${escHtml(g)}</th>`).join('') : ''}
+    ${showYears ? allYears.map(y => `<th class="tac">${y}</th>`).join('') : ''}
     <th style="text-align:center;border-left:2px solid var(--bdr)">Total</th>
-    ${isCareer ? '<th style="text-align:center" title="Actual minus FTE-weighted fair share across all visible years. Negative = owed more holidays, positive = ahead of fair share.">Balance</th>' : ''}
+    ${isCareer ? '<th class="tac" title="Actual minus FTE-weighted fair share across all visible years. Negative = owed more holidays, positive = ahead of fair share.">Balance</th>' : ''}
     <th style="min-width:200px">Holiday Breakdown</th>
   </tr></thead><tbody>`;
 
@@ -175,13 +160,13 @@ function renderHolCounter(){
 
     // When grp==='ALL' show DR + one column per IR group (dynamic)
     const allCells = grp === 'ALL'
-      ? `<td style="text-align:center">${cellDR}</td>` + irGroups.map(g => `<td style="text-align:center">${perGroupCells[g]}</td>`).join('')
+      ? `<td class="tac">${cellDR}</td>` + irGroups.map(g => `<td class="tac">${perGroupCells[g]}</td>`).join('')
       : '';
 
     html += `<tr>
-      <td style="font-weight:600">${p ? pnameHtml(+id) : '?'}</td>
+      <td class="fw6">${p ? pnameHtml(+id) : '?'}</td>
       ${allCells}
-      ${showYears ? allYears.map(y => `<td style="text-align:center;color:var(--txt3)">${v.byYear[y]||'—'}</td>`).join('') : ''}
+      ${showYears ? allYears.map(y => `<td class="tac txt3">${v.byYear[y]||'—'}</td>`).join('') : ''}
       <td style="text-align:center;font-weight:800;border-left:2px solid var(--bdr);font-size:16px">${v.total}</td>
       ${balCell}
       <td>
@@ -208,15 +193,15 @@ function renderHolCounter(){
         zBal = `<td style="text-align:center;font-weight:700;color:${balCol}" title="Fair share: ${fair}">${fair==='0.0'?'—':balTxt}</td>`;
       }
       const allDashes = grp === 'ALL'
-        ? ('<td style="text-align:center">—</td>' + irGroups.map(() => '<td style="text-align:center">—</td>').join(''))
+        ? ('<td class="tac">—</td>' + irGroups.map(() => '<td class="tac">—</td>').join(''))
         : '';
       html += `<tr style="opacity:.5">
-        <td style="font-weight:600">${pnameHtml(p.id)}</td>
+        <td class="fw6">${pnameHtml(p.id)}</td>
         ${allDashes}
         ${showYears ? allYears.map(() => '<td>—</td>').join('') : ''}
         <td style="text-align:center;font-weight:800;border-left:2px solid var(--bdr);color:var(--txt3)">0</td>
         ${zBal}
-        <td style="color:var(--txt3);font-size:11px">No assignments</td>
+        <td class="muted-xs">No assignments</td>
       </tr>`;
     });
   }
@@ -276,7 +261,7 @@ function renderHolSchedule(){
       <div class="rs-empty" style="text-align:center;padding:20px 12px">
         <div style="font-size:24px;margin-bottom:6px">🎉</div>
         <div style="font-weight:600;font-size:13px;margin-bottom:3px">No holidays for ${escHtml(String(yr))}</div>
-        <div style="font-size:11.5px;color:var(--rs-ink-3);margin-bottom:10px">Define a holiday (and its dates) to start tracking holiday-call coverage. The auto-assigner will then skip those dates and route them through the Holiday Call tab.</div>
+        <div style="font-size:11px;color:var(--rs-ink-3);margin-bottom:10px">Define a holiday (and its dates) to start tracking holiday-call coverage. The auto-assigner will then skip those dates and route them through the Holiday Call tab.</div>
         <button class="bp bsm" onclick="document.getElementById('hol-name')?.focus()">+ Define a holiday</button>
       </div>`;
     return;
@@ -298,7 +283,7 @@ function renderHolSchedule(){
   const pools = ['DR', ...getIRGroups().map(g => 'IR-'+g)];
   const poolLabel = (g) => g==='DR' ? 'DR' : 'IR '+g.slice(3);
 
-  let html = '<div style="overflow-x:auto"><table><thead><tr>'+
+  let html = '<div class="scroll-x"><table><thead><tr>'+
     '<th>Date</th><th>Holiday</th>' +
     pools.map(p=>`<th>${escHtml(poolLabel(p))}</th>`).join('') +
     '</tr></thead><tbody>';
@@ -308,8 +293,12 @@ function renderHolSchedule(){
             `<td>${escHtml(def.name)}</td>`;
     pools.forEach(pool => {
       const list = (assignsByKey[`${def.name}|${date}|${pool}`] || [])
-        .map(h => escHtml(physName(h.physId)));
-      html += `<td>${list.length ? list.map(n=>`<span class="tag tb" style="font-size:10px;margin:1px">${n}</span>`).join('') : '<span style="color:var(--txt3)">—</span>'}</td>`;
+        .map(h => {
+          const slot = (pool==='DR'&&h.wshift)
+            ? ` <span class="muted-xs">(${h.sub?escHtml(h.sub)+' ':''}${h.wshift==='swing'?'🌙':'☀️'})</span>` : '';
+          return `<span class="tag tb" style="font-size:10px;margin:1px">${escHtml(physName(h.physId))}${slot}</span>`;
+        });
+      html += `<td>${list.length ? list.join('') : '<span class="txt3">—</span>'}</td>`;
     });
     html += '</tr>';
   });

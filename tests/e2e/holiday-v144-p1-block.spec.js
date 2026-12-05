@@ -66,11 +66,12 @@ function p1Install() {
   // the clock is fixed in these tests: a new user gesture is ≥ 500 ms after the last one
   P.gesture = () => { _undoLastSnapAt = 0; };
   // what a load / an update from another device does (the holiday re-sync runs inside _applyRemoteData)
-  P.load = function (mutate) {
+  P.load = async function (mutate) {
+    await window.__rsMockSupabase.__flushFixtureEdits();
     const d = {}; _PERSISTED_KEYS.forEach(k => { if (S[k.key] !== undefined) d[k.key] = clone(S[k.key]); });
     if (mutate) mutate(d);
-    S._lastLocalChange = 0; S._lastSaved = new Date(); d.savedAt = new Date(Date.now() + 60000 + (P._n = (P._n || 0) + 1000)).toISOString();
-    const q0 = _dirtySeq, s0 = P.snap(); _applyRemoteData(d);
+
+    const q0 = _dirtySeq, s0 = P.snap(); window.__rsMockSupabase.__deliverRevision(d);
     return { saves: _dirtySeq - q0, same: P.snap() === s0 };
   };
   P.nav = async tab => { nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]')); await wait(20); if (tab) holTab(tab); await wait(10); };
@@ -140,7 +141,7 @@ test('F01 / A1-1: Define Holidays → Edit adding the weekend to a held Thanksgi
   const r = await page.evaluate(async ({ defs, rows, calls }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows, calls });
-    await P.nav('define'); P.load();                                         // the holders' Thursday call is on the IR calendar
+    await P.nav('define'); await P.load();                                         // the holders' Thursday call is on the IR calendar
     const before = P.snap();
     // Cancel at the question: nothing is saved
     P.answer = m => !/whoever holds a holiday holds its whole block/.test(m);
@@ -162,7 +163,7 @@ test('F01 / A1-1: Define Holidays → Edit adding the weekend to a held Thanksgi
     out.afterUndo = P.snap() === before;
     redoLastEdit(); await P.wait(30);
     out.afterRedo = P.snap() === after;
-    out.reload = P.load();                                                   // a reload changes nothing and saves nothing
+    out.reload = await P.load();                                                   // a reload changes nothing and saves nothing
     return out;
   }, {
     defs: [def(51, 'Thanksgiving', TG_THU)],
@@ -190,13 +191,13 @@ test('F01: taking a date out of a held holiday removes the assignments on it (as
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows });
-    await P.nav('define'); P.load();
+    await P.nav('define'); await P.load();
     // Christmas 2027 Fri–Sun held by physician 1: take Sunday out
     P.editDef(52, { remove: ['2027-12-26'] });
     out.asked = P.asked.find(m => /taken out of/.test(m)) || '';
     out.rows = P.rows('IR-South');
     out.south = P.onCall(['2027-12-24', '2027-12-25'], 'South');            // the weekend record stays: Fri and Sat are still theirs
-    out.reload = P.load();
+    out.reload = await P.load();
     // … then Thanksgiving's Thursday: its daily call and paired shift go with the assignment
     P.asked.length = 0;
     P.editDef(51, { remove: ['2027-11-25'] });
@@ -204,9 +205,9 @@ test('F01: taking a date out of a held holiday removes the assignments on it (as
     out.thu = P.onCall(['2027-11-25', '2027-11-27'], 'South');
     out.thuShift = S.irShifts.filter(s => s.date === '2027-11-25').length;
     out.orphans = S.holidays.filter(h => !S.holidayDefs.some(d => d.name === h.name && d.year === h.year && d.dates.includes(h.date))).length;
-    out.reload2 = P.load();
+    out.reload2 = await P.load();
     // "keep them" stays possible, asked for explicitly: Cancel at the first question, OK at the second
-    P.build({ defs, rows }); await P.nav('define'); P.load();
+    P.build({ defs, rows }); await P.nav('define'); await P.load();
     let n = 0; P.answer = m => /taken out of/.test(m) ? false : true;
     P.editDef(52, { remove: ['2027-12-26'] });
     out.keep = { asked2: P.asked.filter(m => /KEEP/.test(m)).length, rows: P.rows('IR-South').filter(x => /2027-12/.test(x)), toast: P.toasts.join(' | ') };
@@ -232,7 +233,7 @@ test('A1-1: a holder of only part of a block is shown as partial on the pill, th
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows });
-    await P.nav('define'); P.load();
+    await P.nav('define'); await P.load();
     // the one shared question (rs-v144): which dates of this definition does this holder of this pool lack?
     const miss = (pid, pool) => typeof _holBlockMissing === 'function' ? _holBlockMissing(S.holidayDefs[0], pid, pool) : null;
     out.missing = { s1: miss(1, 'IR-South'), n11: miss(11, 'IR-North'), d300: miss(300, 'DR') };
@@ -254,7 +255,7 @@ test('A1-1: a holder of only part of a block is shown as partial on the pill, th
     await P.nav('define');
     out.pillAfter = P.pill('Thanksgiving');
     out.planAfter = _holAlignPlan().changes;
-    out.reload = P.load();
+    out.reload = await P.load();
     return out;
   }, {
     defs: [def(51, 'Thanksgiving', TG)],
@@ -295,7 +296,7 @@ test('A1-1: Import official holidays also completes a partial holder, and a bloc
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows });
-    await P.nav('define'); P.load();
+    await P.nav('define'); await P.load();
     document.getElementById('holoff-year').value = '2027';
     const before = P.snap();
     P.gesture(); await importOfficialHolidays(); await P.wait(30);
@@ -304,7 +305,7 @@ test('A1-1: Import official holidays also completes a partial holder, and a bloc
     out.audit = (S.auditLog || []).filter(e => e.action === 'holidayDef.importOfficial').map(e => e.detail.broughtInLine)[0];
     out.pill = P.pill('Thanksgiving');
     // an import that also creates definitions is ONE undo step: the new definitions and the completed block
-    P.build({ defs: defs.slice(0, 2), rows }); await P.nav('define'); P.load();
+    P.build({ defs: defs.slice(0, 2), rows }); await P.nav('define'); await P.load();
     document.getElementById('holoff-year').value = '2027';
     const before2 = P.snap();
     P.gesture(); await importOfficialHolidays(); await P.wait(30);
@@ -341,7 +342,7 @@ test('F16 / A1-14: Assign Holiday Call assigns the whole block when name + Year 
     out.south = P.onCall(['2027-11-25', '2027-11-26', '2027-11-27', '2027-11-28'], 'South');
     out.mail = P.mails.filter(m => m.physId === 1).map(m => m.body)[0] || '';
     out.audit = (S.auditLog || []).filter(e => e.action === 'holiday.add').map(e => e.detail.dates);
-    out.reload = P.load();
+    out.reload = await P.load();
     out.undo = _undoStack.length;
     await P.nav('define'); out.pill = P.pill('Thanksgiving');
     await P.nav('autoassign'); out.draw = P.draw(2027, 'IR-South').n;
@@ -381,14 +382,14 @@ test('F01: a holiday moved to another date keeps its holder — they get the new
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows });
-    await P.nav('define'); P.load();
+    await P.nav('define'); await P.load();
     P.editDef(57, { remove: ['2027-11-24'], add: ['2027-11-25'] });           // entered a day early: Wed → Thu
     out.asked = P.asked.filter(m => /whole block|taken out of/.test(m)).map(m => m.split('\n')[0]);
     out.gets = (P.asked.find(m => /whole block/.test(m)) || '').match(/IR South: [^\n]*/)[0];
     out.rows = P.rows('IR-South');
     out.calls = S.irCalls.map(c => `${c.date}:${c.callType}:${c.physId}`);
     out.shifts = S.irShifts.map(s => `${s.date}:${s.physId}`);
-    out.reload = P.load();
+    out.reload = await P.load();
     return out;
   }, { defs: [def(57, 'Founders Day', ['2027-11-24'])], rows: rowsFor(91, 'Founders Day', ['2027-11-24'], 1, 'IR-South') });
   expect(r.asked.length).toBe(2);
@@ -412,9 +413,9 @@ test('F16 / F17: a day of the block that is already past is left as it was worke
     out.thu = P.onCall(['2027-11-25', '2027-11-27'], 'South');
     // ↔ on a block that straddles today: physician 1 worked Thursday and hands the weekend to physician 3
     P.build({ defs, rows: ['2027-11-25', '2027-11-27', '2027-11-28'].map((d, i) => ({ id: 61 + i, name: 'Thanksgiving', year: 2027, date: d, physId: 1, group: 'IR-South', notes: 'Auto-lottery (weighted)' })) });
-    await P.nav('assignments'); P.load();
+    await P.nav('assignments'); await P.load();
     out.offered = P.reassign(62, 3, 'rest');
-    out.after = { rows: P.rows('IR-South'), south: P.onCall(['2027-11-25', '2027-11-27'], 'South'), toast: P.toasts.join(' | '), plan: _holAlignPlan().changes, reload: P.load() };
+    out.after = { rows: P.rows('IR-South'), south: P.onCall(['2027-11-25', '2027-11-27'], 'South'), toast: P.toasts.join(' | '), plan: _holAlignPlan().changes, reload: await P.load() };
     return out;
   }, { defs: [def(51, 'Thanksgiving', TG)], calls: [{ id: 900, physId: 2, date: '2027-11-25', callType: 'daily', irGroup: 'South', site: '', notes: 'Auto' }] });
   expect(r.added).toBe(2);
@@ -434,7 +435,7 @@ test('F16 / F17: a day of the block that is already past is left as it was worke
 test('A1-9: assigning a physician to a pool whose slot is already held asks first — replace, add anyway, or go back — and never makes two holders without a word', async ({ page }) => {
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
-    const start = async () => { P.build({ defs, rows }); await P.nav('assignments'); P.load(); };
+    const start = async () => { P.build({ defs, rows }); await P.nav('assignments'); await P.load(); };
     const holders = () => [...new Set(S.holidays.filter(h => h.group === 'IR-South').map(h => h.physId))].sort();
     const thu = () => S.irCalls.filter(c => c.irGroup === 'South' && c.date === '2027-11-25').map(c => c.physId);
     const strayShifts = () => S.irShifts.filter(s => /^Auto-paired with IR call/.test(s.notes || '') && !S.irCalls.some(c => c.physId === s.physId && c.date === s.date && c.callType === 'daily')).map(s => s.physId);
@@ -452,7 +453,7 @@ test('A1-9: assigning a physician to a pool whose slot is already held asks firs
     undoLastEdit(); await P.wait(30);
     out.replaceUndone = { holders: holders(), thu: thu() };
     redoLastEdit(); await P.wait(30);
-    out.replace.reload = P.load();
+    out.replace.reload = await P.load();
     // 3. add anyway: Cancel at the first question, OK at the second
     await start(); P.answer = m => !/already held/.test(m);
     P.assign(3, '2027-11-25', 'IR-South', 'Thanksgiving', 2027);
@@ -481,7 +482,7 @@ test('F17: ↔ Reassign and ✕ act on the whole block of that physician, holida
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows });
-    await P.nav('assignments'); P.load();
+    await P.nav('assignments'); await P.load();
     // ↔ on the Thursday rows: the dialog offers both scopes, the block is the default
     out.offered = P.reassign(61, 2);
     P.reassign(65, 301);
@@ -489,13 +490,13 @@ test('F17: ↔ Reassign and ✕ act on the whole block of that physician, holida
     out.ir = P.rows('IR-South'); out.dr = P.rows('DR');
     out.south = P.onCall(['2027-11-25', '2027-11-27'], 'South');
     out.audit = (S.auditLog || []).filter(e => e.action === 'holiday.reassign').map(e => `${e.detail.from}→${e.detail.to} ${e.detail.scope} ${(e.detail.dates || []).join(',')}`);
-    out.reload = P.load();
+    out.reload = await P.load();
     await P.nav('define'); out.pill = P.pill('Thanksgiving');
     // "this date only": Saturday goes to physician 3, physician 2 keeps Thursday and Sunday
     await P.nav('assignments'); P.toasts.length = 0;
     P.reassign(62, 3, 'one');
     out.one = { ir: P.rows('IR-South'), toast: P.toasts.join(' | '), thu: P.onCall(['2027-11-25'], 'South')['2027-11-25'] };
-    out.oneReload = P.load();                                                // whoever the calendar shows on the shared weekend, a reload agrees
+    out.oneReload = await P.load();                                                // whoever the calendar shows on the shared weekend, a reload agrees
     await P.nav('define'); out.pillOne = P.pill('Thanksgiving');
     out.onePlan = _holAlignPlan().changes;                                   // the days one of them lacks are the other's: nothing to "fix"
     // ✕ on one DR row: the whole block goes by default
@@ -530,7 +531,7 @@ test('F17: the real ✕ and ↔ dialogs — the whole block is preselected, and 
     const P = window.P1;
     P.build({ defs, rows });
     _rsConfirm = P.rsConfirm0;                                               // the app's own dialog, not the stub
-    await P.nav('assignments'); P.load();
+    await P.nav('assignments'); await P.load();
   }, { defs: [def(51, 'Thanksgiving', TG)], rows: rowsFor(61, 'Thanksgiving', TG, 1, 'IR-South').concat(rowsFor(65, 'Thanksgiving', TG, 300, 'DR')) });
   // ✕ on the DR Saturday row → the dialog opens with "The whole block" checked
   await page.evaluate(() => { window.__del = deleteHoliday(66); });
@@ -566,17 +567,17 @@ test('A1-7: deleting ONE day of a held block keeps the IR call of a slot the hol
   const r = await page.evaluate(async ({ defs, rows }) => {
     const P = window.P1, out = {};
     P.build({ defs, rows });
-    await P.nav('assignments'); P.load();
+    await P.nav('assignments'); await P.load();
     await P.del(72, 'one');                                                  // ✕ on the Saturday row → "This date only"
     out.rows = P.rows('IR-South');
     out.after = P.onCall(['2027-12-24', '2027-12-26'], 'South');
-    out.reload = P.load();
+    out.reload = await P.load();
     out.afterReload = P.onCall(['2027-12-24', '2027-12-26'], 'South');
     await P.nav('define'); out.pill = P.pill('Christmas Day');
     // the last day on the slot: now the call goes
     await P.nav('assignments');
     await P.del(71, 'one'); await P.del(73, 'one');
-    out.gone = { rows: P.rows('IR-South'), calls: S.irCalls.length, reload: P.load() };
+    out.gone = { rows: P.rows('IR-South'), calls: S.irCalls.length, reload: await P.load() };
     return out;
   }, { defs: [def(52, 'Christmas Day', XM)], rows: rowsFor(71, 'Christmas Day', XM, 1, 'IR-South') });
   expect(r.rows).toEqual(['1:2027-12-24', '1:2027-12-26']);
@@ -594,7 +595,7 @@ test('A1-8: one Undo after a holiday operation puts back the state before it —
     const state = () => JSON.stringify({ defs: S.holidayDefs.map(d => d.name + ':' + d.dates.join(',')), rows: S.holidays.map(h => `${h.date}:${h.physId}:${h.group}`).sort(),
       calls: S.irCalls.map(c => `${c.callType}:${c.date}:${c.physId}`).sort(), shifts: S.irShifts.map(s => `${s.date}:${s.physId}`).sort(), dr: S.drShifts.length });
     const scenario = async (tab, op) => {
-      P.build({ defs, rows }); await P.nav(tab); P.load();
+      P.build({ defs, rows }); await P.nav(tab); await P.load();
       // an earlier, unrelated edit (its own gesture)
       P.gesture(); S.drShifts.push({ id: S.nextId++, physId: 300, date: '2027-03-01', shift: '1st', site: 'CHN', sub: '', notes: 'an earlier edit' }); triggerSave();
       const before = state(), steps = _undoStack.length;
@@ -707,7 +708,7 @@ test('v144-A1-02: after "Keep" settles a two-holder slot, the whole-block pass d
     out.editRows = P.rows('IR-South');
     out.editOn = P.onCall(['2027-12-24'], 'South');
     out.editConflicts = _holIRConflicts().map(s => `${s.key} ${s.holders.map(x => x.physId).join('/')} on calendar ${s.winner.physId}`);
-    out.editLoad = P.load();
+    out.editLoad = await P.load();
     return out;
   }, {
     defs: [defY(1, 'Christmas Day', 2027, XM27), defY(2, 'Christmas Eve', 2027, ['2027-12-23', '2027-12-24'])],
@@ -738,13 +739,13 @@ test('v144-A1-03: "Fix now" never hands a holder a day whose IR call another hol
     const P = window.A1, out = {};
     // 1. S1 holds "Christmas Eve" (Thu Dec 23); S2 holds Fri–Sun of a Thu–Sun "Christmas Day": the Thursday is S1's call
     P.build({ defs, rows, sync: true });
-    out.before = { on: P.onCall(['2027-12-23'], 'South'), check: P.check(), load: P.load() };
+    out.before = { on: P.onCall(['2027-12-23'], 'South'), check: P.check(), load: await P.load() };
     out.plan = _holAlignPlan().changes;
     P.gesture(); await holAlignQuick(); await P.wait(30);
     out.on = P.onCall(['2027-12-23'], 'South');
     out.check = P.check();
     out.shifts = P.shifts().filter(s => s.includes('2027-12-23'));
-    out.load = P.load();
+    out.load = await P.load();
     // 2. a partial holder (Thanksgiving Thu only) completed by Fix now: their call takes the regular weekend call
     P.build({ defs: defs2, rows: rows2, calls: calls2, sync: true });
     P.asked.length = 0; P.toasts.length = 0;
@@ -754,7 +755,7 @@ test('v144-A1-03: "Fix now" never hands a holder a day whose IR call another hol
     out.on2 = P.onCall(['2027-11-25', '2027-11-26'], 'South');
     out.check2 = P.check();
     out.told2 = P.toasts.filter(t => /took the place of/.test(t));
-    out.load2 = P.load();
+    out.load2 = await P.load();
     return out;
   }, {
     defs: [defY(1, 'Christmas Eve', 2027, ['2027-12-23']), defY(2, 'Christmas Day', 2027, ['2027-12-23', '2027-12-24', '2027-12-25', '2027-12-26'])],

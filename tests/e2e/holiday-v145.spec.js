@@ -103,7 +103,7 @@ const PRELUDE = `
   const T = s => String(s == null ? '' : s).replace(/\\s+/g, ' ').trim();
   const clone = x => JSON.parse(JSON.stringify(x));
   const fresh = () => { _markDateIdxDirty(); if (typeof _invalidateCountCaches === 'function') _invalidateCountCaches(); };
-  const buildLive = (o) => {
+  const buildLive = async (o) => {
     o = o || {};
     P.build({});
     _isRestoring = true;
@@ -122,7 +122,7 @@ const PRELUDE = `
     S.holNeeds = o.holNeeds || {};
     S.nextId = 200000;
     _isRestoring = false; fresh();
-    P.load();
+    await P.load();
     _undoStack = []; _redoStack = []; _undoLastSnapAt = 0; S.auditLog = [];
     P.asked.length = 0; P.toasts.length = 0; P.mails.length = 0;
   };
@@ -170,7 +170,7 @@ test('v145-A1-01: in a pool with two holiday slots, the holder the Assign form t
     out.conflicts = _holIRConflicts().length;
     out.check = P.check();
     out.shifts = P.shifts();
-    out.load = P.load();
+    out.load = await P.load();
     out.checkAfterLoad = P.check();
     return out;
   `);
@@ -198,7 +198,7 @@ test('v145-A1-02: when the only holder left on an IR holiday slot has no IR FTE 
     out.onCall = P.onCall(['2027-11-25'], 'South');
     out.views = views('South', '2027-11-25');
     out.sat = views('South', '2027-11-27');
-    out.load = P.load();
+    out.load = await P.load();
     P.asked.length = 0;
     out.regularAllowed = _holIRBlockAsk('South', 'daily', '2027-11-25');
     out.asked = P.asked.slice();
@@ -223,7 +223,7 @@ test('v145-A1-02: two holders of one slot who both have no IR FTE — the week g
     P.build({ defs: [defYf(500, 'Thanksgiving', 2027, ['2027-11-25']), defYf(501, 'TG Thu', 2027, ['2027-11-25'])],
       rows: rowsYf(600, 'Thanksgiving', 2027, ['2027-11-25'], 1, 'IR-South').concat(rowsYf(700, 'TG Thu', 2027, ['2027-11-25'], 2, 'IR-South')),
       phys: list => list.filter(x => x.id === 1 || x.id === 2).forEach(p => { p.irFte = 0; p.role = 'MIXED'; p.drFte = 1; }), sync: true });
-    return { onCall: P.onCall(['2027-11-25'], 'South'), conflicts: _holIRConflicts().length, views: views('South', '2027-11-25'), load: P.load() };
+    return { onCall: P.onCall(['2027-11-25'], 'South'), conflicts: _holIRConflicts().length, views: views('South', '2027-11-25'), load: await P.load() };
   `);
   expect(r.onCall).toEqual({ '2027-11-25': '—' });
   expect(r.conflicts).toBe(1);
@@ -243,7 +243,7 @@ test('v145-A1-04: a pool with two holiday slots held by two physicians is no two
     await P.nav('assignments');
     const out = { conflicts: _holIRConflicts().map(s => s.key + ': ' + s.holders.map(x => x.physId).join('+')),
       keep: document.querySelectorAll('#hol-conflicts .hol-conflict-keep').length,
-      sanity: _SANITY_CHECKS.find(c => c.id === 'holiday-ir-two-holders').fn().status, load: P.load() };
+      sanity: _SANITY_CHECKS.find(c => c.id === 'holiday-ir-two-holders').fn().status, load: await P.load() };
     // a THIRD holder, of Black Friday only: no holiday all three hold — a conflict
     S.holidays.push({ id: 630, name: 'Black Friday', year: 2027, date: '2027-11-26', physId: 3, group: 'IR-South', sub: '', wshift: 'day', notes: '' });
     out.three = _holIRConflicts().map(s => s.key + ': ' + s.holders.map(x => x.physId).join('+'));
@@ -279,7 +279,7 @@ test('v145-A2-07: after "Keep P205" on the live Christmas 2026 slot, Define Holi
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive();
+    await buildLive();
     await P.nav('assignments');
     P.gesture(); await holConflictKeep('South', 'weekend', '2026-12-25', 205);
     const info = _holIRDateInfo('South', '2026-12-26');
@@ -289,7 +289,7 @@ test('v145-A2-07: after "Keep P205" on the live Christmas 2026 slot, Define Holi
     const drawNote = T(document.getElementById('haa-box').textContent);
     await P.nav('define'); renderHolDefList();
     const card = [...document.querySelectorAll('#holdef-list .card')].map(c => T(c.textContent)).find(t => t.startsWith('Christmas Day 2026'));
-    return { onCall: P.onCall(['2026-12-25'], 'South'), grid: info && info.winner ? 'held by ' + info.winner.physId : 'open', unf, drawNote, card, check: P.check(), load: P.load() };
+    return { onCall: P.onCall(['2026-12-25'], 'South'), grid: info && info.winner ? 'held by ' + info.winner.physId : 'open', unf, drawNote, card, check: P.check(), load: await P.load() };
   `);
   expect(r.onCall).toEqual({ '2026-12-25': '205:weekend:HOLIDAY' });
   expect(r.grid).toBe('held by 205');
@@ -320,7 +320,7 @@ test('v145-A1-05: a holder given IR FTE back on the Physicians page is put on th
     const top = _undoStack[_undoStack.length - 1];
     out.aTop = top ? (top.snap.irCalls || []).filter(c => c.date === '2027-11-25').map(c => c.physId + ':' + c.notes) : null;
     let a0 = S.auditLog.length;
-    out.aLoad = P.load(); out.aAudits = S.auditLog.slice(a0).map(a => a.action);
+    out.aLoad = await P.load(); out.aAudits = S.auditLog.slice(a0).map(a => a.action);
     // (b) Keep on a weekday slot for a holder with no IR FTE: the call, no paired shift; IR FTE back → the shift
     P.build({ defs: [defYf(500, 'Thanksgiving', 2027, ['2027-11-25']), defYf(501, 'TG Thu', 2027, ['2027-11-25'])],
       rows: rowsYf(600, 'Thanksgiving', 2027, ['2027-11-25'], 1, 'IR-South').concat(rowsYf(700, 'TG Thu', 2027, ['2027-11-25'], 2, 'IR-South')), phys: zero, sync: true });
@@ -328,11 +328,11 @@ test('v145-A1-05: a holder given IR FTE back on the Physicians page is put on th
     await P.nav('assignments');
     P.gesture(); await holConflictKeep('South', 'daily', '2027-11-25', 1);
     out.bKept = P.onCall(['2027-11-25'], 'South');
-    out.bLoadK = P.load();
+    out.bLoadK = await P.load();
     await setFte(1, 0.5, 0.5);
     out.bShift = P.shifts();
     a0 = S.auditLog.length;
-    out.bLoad = P.load(); out.bAudits = S.auditLog.slice(a0).map(a => a.action);
+    out.bLoad = await P.load(); out.bAudits = S.auditLog.slice(a0).map(a => a.action);
     return out;
   `);
   expect(r.a0).toEqual({ '2027-11-25': '—' });
@@ -352,7 +352,7 @@ test('v145-A1-06: editing or reassigning an imported-history IR record leaves th
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive();
+    await buildLive();
     S.irCalls.push({ id: 199001, physId: 201, date: '2026-11-26', callType: 'daily', irGroup: 'South', site: '', notes: '' });   // the regular call worked that day
     const out = { before: P.onCall(['2026-11-26'], 'South'), mayBefore: P.onCall(['2025-05-23'], 'South') };
     await P.nav('assignments');
@@ -365,7 +365,7 @@ test('v145-A1-06: editing or reassigning an imported-history IR record leaves th
     P.reassign(100307, 200, 'block');
     out.moved = S.holidays.filter(h => h.id >= 100307 && h.id <= 100309).map(h => h.physId);
     out.afterReassign = P.onCall(['2025-05-23'], 'South');
-    out.load = P.load();
+    out.load = await P.load();
     out.afterLoad = { thanksgiving: P.onCall(['2026-11-26'], 'South'), memorial: P.onCall(['2025-05-23'], 'South') };
     return out;
   `);
@@ -426,17 +426,17 @@ test('v145-A2-01: ✕ on a holiday block deletes only the holder the dialog name
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive();
+    await buildLive();
     const A0 = persisted();
     await P.nav('assignments');
     P.reassign(100399, 207, 'block');                               // device B: ↔ P206's Christmas Day 2026 block → P207
     const B = persisted();
-    P.load(d => Object.assign(d, A0));                              // this device still has the old state
+    await P.load(d => Object.assign(d, A0));                              // this device still has the old state
     _undoStack = []; S.auditLog = []; P.toasts.length = 0;
     const out = { before: P.onCall(['2026-12-25'], 'South') };
     _rsConfirm = async o => {                                       // the ✕ dialog is open when B's save arrives
       P.asked.push(T(String(o.bodyHtml).replace(/<[^>]+>/g, ' '))); _holScopePick = 'block';
-      out.applied = P.load(d => Object.assign(d, B));
+      out.applied = await P.load(d => Object.assign(d, B));
       return true;
     };
     P.gesture(); await deleteHoliday(100399); await P.wait(20);
@@ -463,15 +463,15 @@ test('v145-A2-02: "Keep" removes only the holder its dialog named — when anoth
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive();
+    await buildLive();
     const A0 = persisted();
     await P.nav('assignments');
     P.reassign(100399, 207, 'block');                               // device B
     const B = persisted();
-    P.load(d => Object.assign(d, A0));
+    await P.load(d => Object.assign(d, A0));
     _undoStack = []; S.auditLog = []; P.toasts.length = 0;
     const out = { conflicts0: slotTxt() };
-    _rsConfirm = async o => { P.asked.push(T(String(o.bodyHtml).replace(/<[^>]+>/g, ' '))); P.load(d => Object.assign(d, B)); return true; };
+    _rsConfirm = async o => { P.asked.push(T(String(o.bodyHtml).replace(/<[^>]+>/g, ' '))); await P.load(d => Object.assign(d, B)); return true; };
     P.gesture(); await holConflictKeep('South', 'weekend', '2026-12-25', 205); await P.wait(20);
     out.asked = P.asked.slice();
     out.rows207 = P.rows('IR-South').filter(x => x.startsWith('207:2026-12'));
@@ -542,7 +542,7 @@ test('v145-A2-05: renaming a held holiday in a locked month is refused — its a
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive();
+    await buildLive();
     S.lockedMonths = ['2026-12'];
     const before = dec();
     await P.nav('define');
@@ -562,7 +562,7 @@ test('v145-A2-06: deleting a held holiday definition in a locked month says the 
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive();
+    await buildLive();
     S.lockedMonths = ['2026-12'];
     await P.nav('define');
     P.gesture(); deleteHolDef(97895); await P.wait(10);
@@ -579,7 +579,7 @@ test('v145-A2-03: the holiday draw (Auto-Assign → Apply) writes nothing in a l
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive({ holNeeds: { '': { day: 2, swing: 0 } }, more: () => {
+    await buildLive({ holNeeds: { '': { day: 2, swing: 0 } }, more: () => {
       S.drShifts.push({ id: 191000, physId: 301, date: '2026-12-31', shift: '1st', site: 'CHN', sub: '' });
       S.irCalls.push({ id: 193000, physId: 26389, date: '2026-12-25', callType: 'weekend', irGroup: 'North', site: 'CHN', notes: '' });
     } });
@@ -608,7 +608,7 @@ test('v145-A2-03: a month locked after the draw\'s preview is not written by App
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive({ holNeeds: { '': { day: 2, swing: 0 } } });
+    await buildLive({ holNeeds: { '': { day: 2, swing: 0 } } });
     await P.nav('auto');
     document.getElementById('haa-year').value = '2026'; document.getElementById('haa-grp').value = 'all'; document.getElementById('haa-mode').value = 'weighted';
     previewHolRandom();
@@ -628,7 +628,7 @@ test('v145-A2-04: the holiday draw does not put two physicians on one IR call sl
   await bootA1(page);
   const r = await run(page, `
     // New Year's Eve 2026 not held yet (the live rows of P201 / P26392 and their calls left out)
-    buildLive({ holNeeds: { '': { day: 2, swing: 0 } }, rows: rows => { for (let i = rows.length - 1; i >= 0; i--) if (rows[i].name === "New Year's Eve") rows.splice(i, 1); },
+    await buildLive({ holNeeds: { '': { day: 2, swing: 0 } }, rows: rows => { for (let i = rows.length - 1; i >= 0; i--) if (rows[i].name === "New Year's Eve") rows.splice(i, 1); },
       more: () => { S.irCalls = S.irCalls.filter(c => !/New Year's Eve/.test(c.notes)); S.irShifts = S.irShifts.filter(s => s.date !== '2026-12-31'); } });
     const out = { conflicts0: slotTxt() };
     await P.nav('auto');
@@ -640,7 +640,7 @@ test('v145-A2-04: the holiday draw does not put two physicians on one IR call sl
     out.conflicts = slotTxt();
     out.dr31 = S.holidays.filter(h => h.group === 'DR' && h.date === '2026-12-31').map(h => h.physId + ':' + h.name);
     out.check = P.check();
-    out.load = P.load();
+    out.load = await P.load();
     return out;
   `);
   expect(r.conflicts0).toEqual(['South|weekend|2026-12-25: 205+206*']);   // the live one only
@@ -658,7 +658,7 @@ test('v145-A2-08: a holiday given a pool\'s slot after that pool\'s regular call
   test.setTimeout(120000);
   await bootA1(page);
   const r = await run(page, `
-    buildLive({ phys: (L, base) => {
+    await buildLive({ phys: (L, base) => {
       L.push(Object.assign({}, base, { id: 500, last: 'W500', role: 'IR', drFte: 0, irFte: 0, irGroup: 'North', irSitePrim: 'Riverview', irCallFte: [{ group: 'Western', fte: 1, from: '2027-01-01', to: '' }] }));
       L.push(Object.assign({}, base, { id: 501, last: 'W501', role: 'IR', drFte: 0, irFte: 1, irGroup: 'Western', irSitePrim: 'Riverview' }));
     }, more: () => {
@@ -679,7 +679,7 @@ test('v145-A2-08: a holiday given a pool\'s slot after that pool\'s regular call
     out.labor = Object.entries(P.onCall(['2027-09-03', '2027-09-06'], 'Western')).map(([d, v]) => d + ' ' + v);
     out.mondayDaily = S.irCalls.filter(c => c.irGroup === 'Western' && c.date === '2027-09-06').map(c => c.physId + ':' + c.callType + ':' + c.notes);
     out.holidayDay = _irHolidayWeekday('2027-09-06', 'Western');
-    out.check = P.check(); out.load = P.load();
+    out.check = P.check(); out.load = await P.load();
     return out;
   `);
   expect(r.regularBefore).toEqual([false, false]);

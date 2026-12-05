@@ -132,13 +132,14 @@ async function iraaApply() {
   return S.irCalls.length - n0;
 }
 // What a load / an update from another device does (the holiday re-sync runs inside it).
-function reload() {
+async function reload() {
   const clone = x => JSON.parse(JSON.stringify(x));
   const KEYS = ['holidayDefs', 'holidays', 'irCalls', 'irShifts', 'drShifts', 'weekendCalls'];
   const snap = () => JSON.stringify(KEYS.map(k => S[k]).concat([S.nextId]));
+  await window.__rsMockSupabase.__flushFixtureEdits();
   const d = {}; _PERSISTED_KEYS.forEach(k => { if (S[k.key] !== undefined) d[k.key] = clone(S[k.key]); });
-  S._lastLocalChange = 0; S._lastSaved = new Date(); d.savedAt = new Date(Date.now() + 60000).toISOString();
-  const q0 = _dirtySeq, s0 = snap(), a0 = (S.auditLog || []).length; _applyRemoteData(d);
+
+  const q0 = _dirtySeq, s0 = snap(), a0 = (S.auditLog || []).length; window.__rsMockSupabase.__deliverRevision(d);
   if (typeof _markDateIdxDirty === 'function') _markDateIdxDirty(); if (typeof _invalidateCountCaches === 'function') _invalidateCountCaches();
   return { saves: _dirtySeq - q0, same: snap() === s0, audit: (S.auditLog || []).length - a0 };
 }

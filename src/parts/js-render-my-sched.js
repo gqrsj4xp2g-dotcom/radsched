@@ -11,16 +11,20 @@ function renderMySched(){
   const shifts=S.drShifts.filter(s=>s.physId===p.id&&s.date.startsWith(ym)&&!s.autoHome);
   const wk=S.weekendCalls.filter(s=>s.physId===p.id&&(s.satDate||s.date||'').startsWith(ym));
   const ir=S.irCalls.filter(s=>s.physId===p.id&&s.date.startsWith(ym)&&!_isHolidaySyncedCall(s));
+  // rs-v144: the holder's holiday IR call — drawn on the grid and the list as holiday call (it was filtered
+  // out: the gap Friday and the Monday of a Fri→Mon holiday call looked free). The tiles above count
+  // regular call only, as before.
+  const irHol=S.irCalls.filter(s=>s.physId===p.id&&_isHolidaySyncedCall(s)&&(s.date.startsWith(ym)||(s.callType==='weekend'&&addDays(s.date,3).startsWith(ym))));
   const irSh=(S.irShifts||[]).filter(s=>s.physId===p.id&&s.date.startsWith(ym));
   const hols=S.holidays.filter(h=>h.physId===p.id&&h.date.startsWith(ym));
   const vacs=S.vacations.filter(v=>v.physId===p.id&&v.start.slice(0,7)<=ym&&v.end.slice(0,7)>=ym);
   const c=ancComp(p.id,ym);
   const monthLabel=new Date(y,m-1,1).toLocaleString('default',{month:'long',year:'numeric'});
 
-  let html=`<div class="g4" style="margin-bottom:12px">
+  let html=`<div class="g4 mb12" >
     <div class="met"><div class="met-lbl">DR Shifts</div><div class="met-val">${shifts.filter(s=>s.shift!=='Home').length}/${maxDR(p,'wd')}</div><div class="met-sub">this month</div></div>
-    <div class="met"><div class="met-lbl">Weekend Calls</div><div class="met-val">${wk.length}/${maxDR(p,'wk')}</div></div>
-    ${p.irFte>0?`<div class="met"><div class="met-lbl">IR Calls</div><div class="met-val">${ir.length}/${maxDR(p,'ir')}</div></div>
+    <div class="met"><div class="met-lbl">Weekend Calls</div><div class="met-val">${_wkndYearCount(p.id,String(y),null)}${_wkndYearCap(p,String(y))!=null?'/'+_wkndYearCap(p,String(y)):''}</div><div class="met-sub">${y} · ${wk.length} this month</div></div>
+    ${_irCallPhys(p)?`<div class="met"><div class="met-lbl">IR Calls</div><div class="met-val">${_irCallYearCount(p.id,'daily',y)+_irCallYearCount(p.id,'weekend',y)}${isFinite(_irCallMaxYear(p,'daily',y)+_irCallMaxYear(p,'weekend',y))?'/'+(_irCallMaxYear(p,'daily',y)+_irCallMaxYear(p,'weekend',y)):''}</div><div class="met-sub">${y} · ${ir.length} this month</div></div>
     <div class="met"><div class="met-lbl">IR Shifts</div><div class="met-val">${irSh.length}</div><div class="met-sub">this month</div></div>`:''}
     ${c&&!c.noData?`<div class="met"><div class="met-lbl">⚓ Anchor</div><div class="met-val" style="color:${c.ok?'var(--green)':'var(--red)'}">${c.pct}%</div><div class="met-sub">≥${S.cfg.anchorPct}% target</div></div>`:''}
   </div>`;
@@ -29,7 +33,7 @@ function renderMySched(){
   try{
     if(typeof _renderMyLeaveBalances === 'function') html += _renderMyLeaveBalances();
   }catch(_){}
-  if(c&&c.ok===false) html+=`<div class="note nw" style="margin-bottom:10px">⚓ Anchor alert: ${c.pct}% at ${c.anchor} — need ≥${S.cfg.anchorPct}%.</div>`;
+  if(c&&c.ok===false) html+=`<div class="note nw mb10" >⚓ Anchor alert: ${c.pct}% at ${c.anchor} — need ≥${S.cfg.anchorPct}%.</div>`;
 
   // ── Next 7 days (mobile-first) ────────────────────────────────────────
   // The single most-asked question of this app is "what am I doing the
@@ -60,7 +64,7 @@ function renderMySched(){
     return (S.vacations||[]).some(v => v.physId === p.id && v.start <= ds && v.end >= ds);
   }
   const next7Html = `
-    <div style="margin-bottom:14px">
+    <div class="mb14">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
         <div style="font-size:11px;font-weight:600;color:var(--rs-ink-3);text-transform:uppercase;letter-spacing:.06em">Next 7 days</div>
         <button class="bsm" onclick="openSwapSuggestModal()" title="See who could take any of your upcoming shifts">🔄 Find swap partner</button>
@@ -71,7 +75,7 @@ function renderMySched(){
           const items = [];
           d.dShifts.forEach(s => items.push(`${escHtml(s.shift)} · ${escHtml(s.site||'—')}${s.sub?' · '+escHtml(s.sub):''}`));
           d.dIRSh.forEach(s => items.push(`IR ${escHtml(s.shift)} · ${escHtml(s.site||'—')}`));
-          d.dIRC.forEach(c => items.push(`IR ${c.callType==='weekend'?'Weekend':'Daily'} call`));
+          d.dIRC.forEach(c => items.push(`IR ${c.callType==='weekend'?'Weekend':'Daily'} call${_isHolidaySyncedCall(c)?` — holiday call (${escHtml(_holCallHolidayName(c))})`:''}`));
           d.dWk.forEach(_ => items.push('DR Weekend call'));
           d.dHol.forEach(h => items.push(`Holiday: ${escHtml(h.name||'')}`));
           if(d.dVac) items.push('Vacation / Time off');
@@ -113,12 +117,12 @@ function renderMySched(){
   const _viewBtn = (v, label, icon) => {
     const on = _curView === v;
     return `<button class="bsm" data-msview="${v}" onclick="mySchedSetView('${v}')"
-      style="font-weight:${on?'700':'500'};background:${on?'var(--blue-bg)':'var(--bg3)'};color:${on?'var(--blue-t)':'var(--txt2)'};border:1px solid ${on?'var(--blue-t)':'var(--bdr)'};padding:5px 11px;font-size:11.5px">${icon} ${label}</button>`;
+      style="font-weight:${on?'700':'500'};background:${on?'var(--blue-bg)':'var(--bg3)'};color:${on?'var(--blue-t)':'var(--txt2)'};border:1px solid ${on?'var(--blue-t)':'var(--bdr)'};padding:5px 11px;font-size:11px">${icon} ${label}</button>`;
   };
   html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <button class="bsm" onclick="mySchedStepFocus(-1)" title="Previous">‹</button>
-      <button class="bsm" onclick="mySchedStepFocus(0)" title="Today" style="font-weight:600">Today</button>
+      <button class="bsm fw6" onclick="mySchedStepFocus(0)" title="Today" >Today</button>
       <button class="bsm" onclick="mySchedStepFocus(1)" title="Next">›</button>
       <input type="date" id="my-focus" value="${escHtml(_focusISO)}" onchange="mySchedSetFocus(this.value)" style="font-size:12px;padding:4px 6px;margin-left:4px">
     </div>
@@ -142,7 +146,7 @@ function renderMySched(){
   html += _renderMySchedWeekView(_focusISO, p, _curView==='week');
 
   // MONTH view (existing calendar grid — preserved exactly)
-  html+=`<div id="mysched-grid-section" style="display:${_curView==='month'?'block':'none'}"><div class="card" style="margin-bottom:12px">
+  html+=`<div id="mysched-grid-section" style="display:${_curView==='month'?'block':'none'}"><div class="card mb12" >
     <div class="card-title">${monthLabel}</div>
     <div class="cal-grid" style="margin-bottom:4px">${DAYS.map(d=>`<div class="cal-hd">${d}</div>`).join('')}</div>
     <div class="cal-grid">`;
@@ -220,6 +224,19 @@ function renderMySched(){
         </div>`;
       }
     });
+    // rs-v144: holiday IR call — every day the record covers (a weekend record: Fri→Mon)
+    let _holCallDrawn=false;
+    irHol.forEach(ic=>{
+      const _wkH=ic.callType==='weekend';
+      if(_wkH ? !(c.date>=ic.date&&c.date<=addDays(ic.date,3)) : ic.date!==c.date) return;
+      _holCallDrawn=true;
+      const _hn=escHtml(_holCallHolidayName(ic));
+      evs+=`<div class="ev ehol ms-holcall" title="Holiday call — ${_hn} (IR ${escHtml(ic.irGroup||'')})${_wkH?`, ${escHtml(_holFmtDates([ic.date]))} → ${escHtml(_holFmtDates([addDays(ic.date,3)]))}`:''}">
+        <div style="font-weight:700;font-size:11px">🏖 ${_wkH&&ic.date===c.date?'▶ ':''}Holiday Call</div>
+        <div style="font-size:9px;opacity:.85">${_hn}</div>
+        <div style="font-size:9px;opacity:.7">IR ${escHtml(ic.irGroup||'')}${_wkH?' · Fri→Mon':''}</div>
+      </div>`;
+    });
     irSh.filter(s=>s.date===c.date).forEach(s=>{
       const shCls=s.shift==='Home'?'ehome':s.shift==='1st'?'eir':s.shift==='2nd'?'e2':'e3';
       const siteSh=escHtml((s.site||'').split(' ')[0]);
@@ -245,7 +262,8 @@ function renderMySched(){
         </div>`;
       }
     });
-    hols.filter(h=>h.date===c.date).forEach(h=>evs+=`<div class="ev ehol" title="${escHtml(h.name||'')}">🏖</div>`);
+    // (an IR assignment whose holiday call chip is on this day already is not marked a second time)
+    hols.filter(h=>h.date===c.date&&!(_holCallDrawn&&_holIsIRPool(h.group))).forEach(h=>evs+=`<div class="ev ehol" title="${escHtml(h.name||'')}">🏖</div>`);
     if(vacSet.has(c.date)) evs+=`<div class="ev evac" title="Off">Off</div>`;
     const isSB=_sbSet.has(c.date);
     html+=`<div class="cal-day${c.date===today?' today':''}${c.isWknd?' wknd':''}${isSB?' sold-back':''}" style="min-height:58px"><div class="cal-num">${c.day}</div>${evs}</div>`;
@@ -265,11 +283,13 @@ function renderMySched(){
     ...(S.drShifts||[]).filter(s => s.physId===p.id && _wkRange(s.date) && s.shift!=='Home' && !s.autoHome).map(s=>({date:s.date,type:s.shift+' Shift',site:s.site,detail:[s.sub||'—',s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '),col:'tb'})),
     ...(S.weekendCalls||[]).filter(w => w.physId===p.id && (_wkRange(w.satDate||'') || _wkRange(w.sunDate||''))).map(w=>({date:w.satDate||w.date,type:'Weekend Call',site:w.site,detail:w.sub||'—',col:'tg'})),
     ...(S.irCalls||[]).filter(i => i.physId===p.id && _wkRange(i.date) && !_isHolidaySyncedCall(i)).map(i=>({date:i.date,type:'IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:i.irGroup||'—',col:'tt'})),
+    // rs-v144: holiday IR call, labelled as such (a Fri→Mon record whose Friday or Monday falls in this week)
+    ...(S.irCalls||[]).filter(i => i.physId===p.id && _isHolidaySyncedCall(i) && (_wkRange(i.date) || (i.callType==='weekend' && _wkRange(addDays(i.date,3))))).map(i=>({date:i.date,type:'Holiday call: IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:_holCallHolidayName(i)+' · '+(i.irGroup||'—'),col:'tp'})),
     ...(S.irShifts||[]).filter(s => s.physId===p.id && _wkRange(s.date)).map(s=>({date:s.date,type:'IR '+(s.shift==='1st'?'Day':s.shift)+' Shift',site:s.site,detail:[s.sub||s.irGroup||'—',s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '),col:'tt'})),
     ...(S.holidays||[]).filter(h => h.physId===p.id && _wkRange(h.date)).map(h=>({date:h.date,type:'Holiday: '+h.name,site:'—',detail:h.group,col:'tp'})),
   ].sort((a,b)=>a.date>b.date?1:-1);
   if(allEvts.length){
-    html+=`<div class="card"><div class="card-title">My Assignments — Week of ${escHtml(_listWkLabel)} <span style="font-weight:400;color:var(--rs-ink-3);font-size:11px">· ${allEvts.length} item${allEvts.length===1?'':'s'}</span></div><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Detail</th></tr></thead><tbody>`;
+    html+=`<div class="card"><div class="card-title">My Assignments — Week of ${escHtml(_listWkLabel)} <span style="font-weight:400;color:var(--rs-ink-3);font-size:11px">· ${allEvts.length} item${allEvts.length===1?'':'s'}</span></div><div class="scroll-x"><table><thead><tr><th>Date</th><th>Type</th><th>Site</th><th>Detail</th></tr></thead><tbody>`;
     // Escape every cell — type/site/detail are concatenated from
     // admin-editable strings (h.name, s.sub, s.slotLabel, etc.) and
     // can contain HTML metacharacters or worse.
@@ -340,12 +360,12 @@ function _renderMySchedDayView(focusISO, phys, visible){
     const t = timeLabelFor('IR ' + (s.shift||''));
     rows.push({icon: s.shift==='Home'?'🏠':'🩺', kind:'IR ' + (s.shift||''), site: s.site||'—', detail: [s.sub||'', s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '), color:'tt', time: t});
   });
-  e.irCalls.forEach(c => rows.push({icon:'📟', kind:`IR ${c.callType||'daily'} call`, site: c.site||'—', detail: c.irGroup||'—', color:'tt'}));
+  e.irCalls.forEach(c => rows.push({icon:'📟', kind:`IR ${c.callType||'daily'} call`, site: c.site||'—', detail: (c.irGroup||'—')+(_isHolidaySyncedCall(c)?` · holiday call (${_holCallHolidayName(c)})`:''), color:'tt'}));
   e.weekendCalls.forEach(_ => rows.push({icon:'📟', kind:'DR Weekend call', site:'—', detail:'—', color:'tg'}));
   e.holidays.forEach(h => rows.push({icon:'🎉', kind:'Holiday', site:'—', detail: h.name||'—', color:'tp'}));
   if(e.vacation) rows.push({icon:'🏖', kind:'Vacation / Off', site:'—', detail:'—', color:'tr'});
   const card = `<div id="mysched-day-section" style="display:${visible?'block':'none'}">
-    <div class="card" style="margin-bottom:12px">
+    <div class="card mb12" >
       <div class="card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
         <span>${escHtml(dayLabel)}</span>
         ${isToday ? '<span class="tag tb" style="font-size:10px">TODAY</span>' : ''}
@@ -374,7 +394,7 @@ function _renderMySchedWeekView(focusISO, phys, visible){
   const sunISO = addDays(focusISO, -dow);
   const today = fmtDate(new Date());
   let html = `<div id="mysched-week-section" style="display:${visible?'block':'none'}">
-    <div class="card" style="margin-bottom:12px">
+    <div class="card mb12" >
       <div class="card-title">Week of ${escHtml(parseDateLocal(sunISO).toLocaleString('default',{month:'short',day:'numeric'}))} – ${escHtml(parseDateLocal(addDays(sunISO,6)).toLocaleString('default',{month:'short',day:'numeric',year:'numeric'}))}</div>
       <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px">
         ${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((dn,i) => {

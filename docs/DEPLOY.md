@@ -17,118 +17,27 @@ Before inviting real users, open **Authentication → Security** and enable
 leaked-password protection. This dashboard setting is not exposed to the
 public browser client, so treat it as a required manual go-live check.
 
-The executable schema history is `supabase/migrations/`; `docs/sql/` is
-reference material only. Link the intended project, review the migration list,
-and apply the checked-in migrations with `supabase db push --linked`. Never
-copy an isolated historical policy example into an existing production schema.
+### Install the database schema
 
-### Run the SQL
+Use the `supabase/migrations/` directory from the release checkout. Run
+`bash tools/test-database.sh` with Docker and the Supabase CLI to replay the
+migration history and run the database tests in a disposable local project.
 
-Open **SQL Editor** → **New query**, paste, run:
+Before changing a hosted project, verify a recoverable backup and link the
+intended project with `supabase link --project-ref <project-ref>`. Review
+`supabase migration list --linked` and `supabase db push --linked --dry-run`.
+Apply the reviewed pending migrations from that same checkout with
+`supabase db push --linked`.
 
-```sql
--- ── Practices: each row is a tenant ─────────────────────────────────────
-CREATE TABLE practices (
-  id   TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT now()
-);
-ALTER TABLE practices ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "practices_select" ON practices FOR SELECT
-  TO authenticated
-  USING (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (id = ((select auth.jwt()) -> 'app_metadata' ->> 'practiceId'))
-  );
-
-CREATE POLICY "practices_insert" ON practices FOR INSERT
-  TO authenticated
-  WITH CHECK (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser'));
-
-CREATE POLICY "practices_update" ON practices FOR UPDATE
-  TO authenticated
-  USING (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser'))
-  WITH CHECK (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser'));
-
--- ── radscheduler: the main per-practice payload ─────────────────────────
-CREATE TABLE radscheduler (
-  id          TEXT PRIMARY KEY REFERENCES practices(id) ON DELETE CASCADE,
-  data        TEXT NOT NULL,
-  practice_id TEXT GENERATED ALWAYS AS (id) STORED,
-  updated_at  TIMESTAMPTZ DEFAULT now()
-);
-ALTER TABLE radscheduler ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "radsched_select" ON radscheduler FOR SELECT
-  USING (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = id)
-  );
-
-CREATE POLICY "radsched_insert" ON radscheduler FOR INSERT
-  WITH CHECK (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = id)
-  );
-
-CREATE POLICY "radsched_update" ON radscheduler FOR UPDATE
-  USING (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = id)
-  )
-  WITH CHECK (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = id)
-  );
-
--- ── radscheduler_backups: dedicated table for daily snapshots ──────────
--- Separate table so backup IDs (`<practice>_backup_YYYY-MM-DD`) don't
--- conflict with the FK constraint on the main radscheduler table.
-CREATE TABLE radscheduler_backups (
-  id          TEXT PRIMARY KEY,
-  practice_id TEXT NOT NULL,
-  data        TEXT NOT NULL,
-  created_at  TIMESTAMPTZ DEFAULT now()
-);
-ALTER TABLE radscheduler_backups ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY "backups_select" ON radscheduler_backups FOR SELECT
-  USING (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = practice_id)
-  );
-
-CREATE POLICY "backups_insert" ON radscheduler_backups FOR INSERT
-  WITH CHECK (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = practice_id)
-  );
-
-CREATE POLICY "backups_update" ON radscheduler_backups FOR UPDATE
-  USING (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = practice_id)
-  )
-  WITH CHECK (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = practice_id)
-  );
-
-CREATE POLICY "backups_delete" ON radscheduler_backups FOR DELETE
-  USING (
-    (((select auth.jwt()) -> 'app_metadata' ->> 'role') IN ('admin','superuser')) OR
-    (((select auth.jwt()) -> 'app_metadata' ->> 'practiceId') = practice_id)
-  );
-
--- Seed: the default 'main' practice row so the app has somewhere to land
--- before the first admin creates additional practices.
-INSERT INTO practices (id, name) VALUES ('main', 'Radiology Practice')
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO radscheduler (id, data) VALUES ('main', '{}')
-ON CONFLICT (id) DO NOTHING;
-```
+**rs-v150 upgrade.** The December 5 patch-save migration
+`20261205000000_rs_patch_practice_cas.sql` requires separate owner approval.
+When it is still pending and unapproved, leave that file out of a disposable
+release checkout before the linked dry run and push. The app continues to
+use full saves. After the approved schema changes, deploy `admin-ops`,
+`send-notification`, `pacs-ingest`, and the complete `widget-data` directory
+including `projection.ts`. Then publish the tested web package from `_site/`. Owners of
+older pending shift transfers that lack an exact assignment must verify the
+intended shift and resubmit the request.
 
 ### Deploy the edge functions
 
@@ -208,8 +117,8 @@ Before production use, run the launch checklist in [GO-LIVE.md](GO-LIVE.md).
    parses, then deploys on every push to `main`. The first deploy may
    take a minute; subsequent ones are seconds.
 4. The site will be at `https://<user>.github.io/<repo>/`. To use a
-   custom domain (e.g. `radsched.org`), add a `CNAME` file at the repo
-   root containing the domain, and configure DNS:
+   custom domain (e.g. `radsched.org`), enter it under **Settings → Pages →
+   Custom domain** and configure DNS:
 
    ```
    A    @     185.199.108.153
@@ -221,21 +130,21 @@ Before production use, run the launch checklist in [GO-LIVE.md](GO-LIVE.md).
 
 ### Vercel
 
-1. Connect the repo. Vercel auto-detects there's no build step.
-2. The included `vercel.json` configures cache headers, security
-   headers, and a SPA-style rewrite to `index.html`.
+1. Connect the repo. The included `vercel.json` runs `bash tools/package-site.sh`
+   and serves the verified `_site/` directory.
+2. The configuration applies cache and security headers and serves the
+   app shell for extensionless navigation routes.
 3. Custom domain: **Settings → Domains → Add**.
 
 ### Netlify
 
-Same shape as Vercel; the included `_headers` file handles cache and
-security. Netlify's `netlify.toml` is not needed for this project.
+Set the build command to `bash tools/package-site.sh` and the publish
+directory to `_site`. The package includes Netlify’s `_headers` file.
 
 ### Self-host
 
-Copy `index.html`, `sw.js`, `manifest.webmanifest`, `404.html`, and
-the `icons/` directory to any static host. Apply the same headers as
-`_headers` if you want strict caching + security defaults.
+Run `bash tools/package-site.sh` and copy the contents of `_site/` to the
+static host. Apply the response headers from `_headers` in the host configuration.
 
 ---
 

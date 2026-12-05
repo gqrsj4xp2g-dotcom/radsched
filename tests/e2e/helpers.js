@@ -208,6 +208,25 @@ async function installSyntheticSupabase(page, { session = null, aal = 'aal2', mf
         },
       },
     };
+    // Tests that deliver a remote revision model a tab whose earlier edits have
+    // reached the server. Use the app's save path so its draft guard stays active.
+    mock.__flushFixtureEdits = async () => {
+      const deadline = performance.now() + 5000;
+      while (_isSaving && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+      if (_isSaving) throw new Error('Timed out waiting for the synthetic practice save.');
+      if (_hasUnsavedChanges && !await _pushToSupabase()) throw new Error('Could not save the synthetic practice before the remote update.');
+      if (_saveConflict || _hasUnsavedChanges) throw new Error('The synthetic practice still has a pending draft.');
+    };
+    mock.__deliverRevision = payload => {
+      // Keep consecutive deliveries distinct even when Playwright freezes Date.
+      const savedAt = new Date(Math.max(Date.now(), Date.parse(S._remoteSavedAt) || 0) + 1).toISOString();
+      const text = JSON.stringify({ ...payload, savedAt });
+      replaceById(mockRows, { id: _ROW_ID, data: text, saved_at: savedAt });
+      const revision = JSON.parse(text);
+      revision._dbSavedAt = savedAt;
+      _rsRowText.set(revision, text);
+      if (!_applyRemoteData(revision) || S._remoteSavedAt !== savedAt) throw new Error('The clean tab did not apply the synthetic remote revision.');
+    };
     mock.__setAal = next => { currentAal = next; };
     window.__rsMockSupabase = mock;
     _supabase = mock;

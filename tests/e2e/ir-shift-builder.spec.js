@@ -172,12 +172,15 @@ test('Rebalance → Procedure Shifts never double-books, keeps every shift and i
 });
 
 test('a call-day rule set to "IR daily call only" stays that way after data arrives from another session', async ({ page }) => {
-  const r = await page.evaluate(({ build }) => {
+  const r = await page.evaluate(async ({ build }) => {
     new Function('return ' + build)()('mcf');
     S.cfg._cdrAnyCallMigrated = true;                           // what the one-time migration leaves behind
     S.physicians[0].callDayRules = [{ callType: 'ir-call', requiredSite: 'CHS', notes: '' }];
     const blob = JSON.parse(JSON.stringify({ ...S, _schemaVersion: _SCHEMA_VERSION }));
-    _applyRemoteData(blob); _applyRemoteData(blob);
+    for (let load = 0; load < 2; load++) {
+      await window.__rsMockSupabase.__flushFixtureEdits();
+      window.__rsMockSupabase.__deliverRevision(blob);
+    }
     return S.physicians.find(p => p.id === 1).callDayRules.map(x => x.callType);
   }, FN);
   expect(r).toEqual(['ir-call']);                              // was: rewritten to 'any-call' on every load

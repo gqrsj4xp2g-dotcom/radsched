@@ -58,11 +58,12 @@ function a1Install() {
   P.snap = () => JSON.stringify(KEYS.map(k => S[k]));
   P.gesture = () => { _undoLastSnapAt = 0; };
   // what a load / an update from another device does (the holiday re-sync runs inside _applyRemoteData)
-  P.load = function (mutate) {
+  P.load = async function (mutate) {
+    await window.__rsMockSupabase.__flushFixtureEdits();
     const d = {}; _PERSISTED_KEYS.forEach(k => { if (S[k.key] !== undefined) d[k.key] = clone(S[k.key]); });
     if (mutate) mutate(d);
-    S._lastLocalChange = 0; S._lastSaved = new Date(); d.savedAt = new Date(Date.now() + 60000 + (P._n = (P._n || 0) + 1000)).toISOString();
-    const q0 = _dirtySeq, s0 = P.snap(), a0 = (S.auditLog || []).length; _applyRemoteData(d);
+
+    const q0 = _dirtySeq, s0 = P.snap(), a0 = (S.auditLog || []).length; window.__rsMockSupabase.__deliverRevision(d);
     return { saves: _dirtySeq - q0, same: P.snap() === s0, audit: (S.auditLog || []).length - a0 };
   };
   P.nav = async tab => { nav('holidays', document.querySelector('.snav-item[data-pg="holidays"]')); await wait(20); if (tab) holTab(tab); await wait(10); };

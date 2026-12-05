@@ -92,14 +92,18 @@ function renderDRCal(){
   // their containers (month uses the existing cal-grid below; list
   // is built fresh into drc-list-section). Day + Week render into
   // their own sections.
+  // rs-v144: the three views also get the page's filters, so they show the DR weekend call and DR
+  // holiday call the Month view shows (_drCalCallOn) — they read S.drShifts only, and a holiday the
+  // Month view showed ten holders for said "0 DR assignments".
+  const _callF = { fpid, fsh, fsite, fsub };
   if(drcView === 'day'){
-    _renderDRCalDayView(drcFocus, _matchDRShift);
+    _renderDRCalDayView(drcFocus, _matchDRShift, _callF);
   } else if(drcView === 'week'){
-    _renderDRCalWeekView(drcFocus, _matchDRShift);
+    _renderDRCalWeekView(drcFocus, _matchDRShift, _callF);
   } else if(drcView === 'list'){
     // List is scoped to the focus week (Sun–Sat) so it's never a
     // 200+ row dump. Step by week (handled in drcStepFocus).
-    _renderDRCalListView(drcFocus, _matchDRShift);
+    _renderDRCalListView(drcFocus, _matchDRShift, _callF);
   }
   // Month view always populates so switching to it is instant — the
   // existing rendering below runs unconditionally.
@@ -132,13 +136,13 @@ function renderDRCal(){
         if(fsite) filterBits.push(`site=${fsite}`);
         if(fsub) filterBits.push(`sub=${fsub}`);
         _bannerEl.innerHTML = `
-          <div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;gap:12px;font-size:12.5px;color:#78350f">
+          <div style="background:var(--amber-bg);border:1px solid var(--amber);border-radius:var(--rl);padding:10px 14px;margin-bottom:10px;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--amber-t)">
             <span style="font-size:16px">⚠</span>
             <div style="flex:1">
               <strong>${hidden}</strong> shift${hidden===1?'':'s'} hidden by active filters (${escHtml(filterBits.join(', '))})
-              ${kindsList ? `<br><span style="font-size:11.5px;opacity:0.85">Hidden shift types: ${escHtml(kindsList)}</span>` : ''}
+              ${kindsList ? `<br><span style="font-size:11px;opacity:0.85">Hidden shift types: ${escHtml(kindsList)}</span>` : ''}
             </div>
-            <button onclick="_drcClearFilters()" style="background:#fff;border:1px solid #f59e0b;color:#78350f;font-size:12px;font-weight:600;padding:6px 12px;border-radius:6px;cursor:pointer">Clear filters</button>
+            <button onclick="_drcClearFilters()" style="background:#fff;border:1px solid var(--amber);color:var(--amber-t);font-size:12px;font-weight:600;padding:6px 12px;border-radius:6px;cursor:pointer">Clear filters</button>
           </div>`;
         _bannerEl.style.display = '';
       } else {
@@ -237,7 +241,7 @@ function renderDRCal(){
 // renderDRCal so filters (physician / hospital / subspecialty /
 // shift) apply uniformly across views.
 
-function _renderDRCalDayView(focusISO, match){
+function _renderDRCalDayView(focusISO, match, callF){
   const el = document.getElementById('drc-day-section');
   if(!el) return;
   const d = parseDateLocal(focusISO);
@@ -245,6 +249,8 @@ function _renderDRCalDayView(focusISO, match){
   const dayLabel = d.toLocaleString('default', { weekday:'long', month:'long', day:'numeric', year:'numeric' });
   const isToday = focusISO === today;
   const shifts = (S.drShifts || []).filter(s => s.date === focusISO && match(s));
+  // rs-v144: DR weekend call and DR holiday call of the day, as the Month view draws them
+  const calls = (typeof _drCalCallOn === 'function') ? _drCalCallOn(focusISO, callF) : [];
   // Group rows by site → shift type for a readable single-day view.
   const groups = {};
   shifts.forEach(s => {
@@ -254,16 +260,17 @@ function _renderDRCalDayView(focusISO, match){
     groups[site][bucket].push(s);
   });
   const siteKeys = Object.keys(groups).sort();
-  let html = `<div class="card" style="margin-bottom:12px">
+  let html = `<div class="card mb12" >
     <div class="card-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span>${escHtml(dayLabel)}</span>
       ${isToday ? '<span class="tag tb" style="font-size:10px">TODAY</span>' : ''}
-      <span class="tag tg" style="font-size:10px">${shifts.length} DR assignment${shifts.length===1?'':'s'}</span>
+      <span class="tag tg" style="font-size:10px">${shifts.length+calls.length} DR assignment${(shifts.length+calls.length)===1?'':'s'}</span>
     </div>`;
-  if(!shifts.length){
+  if(!shifts.length && !calls.length){
     html += '<div class="note ni" style="font-size:12px">No DR assignments match the current filters for this day.</div>';
   } else {
     html += '<div style="display:flex;flex-direction:column;gap:14px">';
+    if(calls.length && typeof _drCalCallDayHtml === 'function') html += _drCalCallDayHtml(calls);
     siteKeys.forEach(site => {
       const g = groups[site];
       const total = ['1st','2nd','3rd','Home','_other'].reduce((n,k)=>n+(g[k]?.length||0),0);
@@ -289,7 +296,7 @@ function _renderDRCalDayView(focusISO, match){
   el.innerHTML = html;
 }
 
-function _renderDRCalWeekView(focusISO, match){
+function _renderDRCalWeekView(focusISO, match, callF){
   const el = document.getElementById('drc-week-section');
   if(!el) return;
   const d = parseDateLocal(focusISO);
@@ -297,7 +304,7 @@ function _renderDRCalWeekView(focusISO, match){
   const sunISO = addDays(focusISO, -dow);
   const today = fmtDate(new Date());
   const wkLabel = `${parseDateLocal(sunISO).toLocaleString('default',{month:'short',day:'numeric'})} – ${parseDateLocal(addDays(sunISO,6)).toLocaleString('default',{month:'short',day:'numeric',year:'numeric'})}`;
-  let html = `<div class="card" style="margin-bottom:12px">
+  let html = `<div class="card mb12" >
     <div class="card-title">Week of ${escHtml(wkLabel)}</div>
     <div style="display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px">`;
   ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].forEach((dn,i) => {
@@ -306,19 +313,29 @@ function _renderDRCalWeekView(focusISO, match){
     const isToday = ds === today;
     const isWknd = i === 0 || i === 6;
     const shifts = (S.drShifts || []).filter(s => s.date === ds && match(s));
+    // rs-v144: DR holiday call and DR weekend call of the day, first (a holiday date has little else)
+    const calls = (typeof _drCalCallOn === 'function') ? _drCalCallOn(ds, callF) : [];
     // Compact item lines: up to 7 then "+N more".
-    const items = shifts.slice(0, 7).map(s => {
+    const items = calls.map(c => {
+      const p = _physById(c.physId);
+      const pn = p ? p.last : '?';
+      return c.kind === 'hol'
+        ? `<div class="ev ehol" style="font-size:9px;padding:2px 4px;font-weight:600" title="${escHtml('Holiday Call: '+c.name)}">🏖 Hol ${escHtml(pn)}</div>`
+        : `<div class="ev ewk" style="font-size:9px;padding:2px 4px;font-weight:600" title="Weekend Call">Wknd ${escHtml(pn)}</div>`;
+    }).concat(shifts.map(s => {
       const p = _physById(s.physId);
       const pn = p ? p.last : '?';
       const sh = s.shift === 'Home' ? '🏠' : s.shift;
       return `<div class="ev e${s.shift==='1st'?'1':s.shift==='2nd'?'2':s.shift==='3rd'?'3':'home'}" style="font-size:9px;padding:2px 4px;font-weight:600">${escHtml(sh)} ${escHtml(pn)}</div>`;
-    });
+    }));
+    const _nAll = items.length;
+    items.length = Math.min(items.length, 7);
     html += `<div class="cal-day${isToday?' today':''}${isWknd?' wknd':''}" style="min-height:96px;padding:6px;cursor:pointer" onclick="drcSetFocus('${ds}'); drcSetView('day')">
       <div style="font-size:10px;color:var(--rs-ink-3);text-transform:uppercase;letter-spacing:.04em">${dn}</div>
       <div style="font-size:18px;font-weight:700;line-height:1">${dd.getDate()}</div>
       <div style="margin-top:4px;display:flex;flex-direction:column;gap:2px">
         ${items.join('') || '<div style="font-size:9px;color:var(--rs-ink-3);font-style:italic;margin-top:6px">—</div>'}
-        ${shifts.length > 7 ? `<div style="font-size:9px;color:var(--rs-ink-3)">+${shifts.length-7} more</div>` : ''}
+        ${_nAll > 7 ? `<div style="font-size:9px;color:var(--rs-ink-3)">+${_nAll-7} more</div>` : ''}
       </div>
     </div>`;
   });
@@ -328,7 +345,7 @@ function _renderDRCalWeekView(focusISO, match){
   el.innerHTML = html;
 }
 
-function _renderDRCalListView(focusISO, match){
+function _renderDRCalListView(focusISO, match, callF){
   const el = document.getElementById('drc-list-section');
   if(!el) return;
   // Scope to focus week (Sun → Sat). Step by week using ‹ › so the
@@ -338,19 +355,29 @@ function _renderDRCalListView(focusISO, match){
   const sunISO = addDays(focusISO, -dow);
   const satISO = addDays(sunISO, 6);
   const wkLabel = `${parseDateLocal(sunISO).toLocaleString('default',{month:'short',day:'numeric'})} – ${parseDateLocal(satISO).toLocaleString('default',{month:'short',day:'numeric',year:'numeric'})}`;
+  // rs-v144: plus the week's DR weekend call and DR holiday call (one row per day), as the Month view shows
+  const _callRows = [];
+  if(typeof _drCalCallOn === 'function'){
+    for(let i = 0; i < 7; i++) _drCalCallOn(addDays(sunISO, i), callF).forEach(c => _callRows.push({
+      _call: c.kind, date: c.date, physId: c.physId, site: c.site || '', sub: c.sub || '', slotLabel: '',
+      shift: (c.kind === 'hol' ? 'Hol Call' : 'Wknd Call') + (c.wshift ? ` · ${c.wshift === 'swing' ? 'Swing' : 'Day'}` : ''),
+      notes: c.kind === 'hol' ? c.name : (c.notes || ''),
+    }));
+  }
   const rows = (S.drShifts || [])
     .filter(s => s.date && s.date >= sunISO && s.date <= satISO && match(s))
+    .concat(_callRows)
     .sort((a,b) => a.date.localeCompare(b.date) || (a.shift||'').localeCompare(b.shift||''));
   if(!rows.length){
     el.innerHTML = `<div class="card"><div class="card-title">DR Assignments — Week of ${escHtml(wkLabel)}</div><div class="note ni">No DR assignments match the current filters for this week. Step ‹ › to browse other weeks.</div></div>`;
     return;
   }
-  let html = `<div class="card"><div class="card-title">DR Assignments — Week of ${escHtml(wkLabel)} <span style="font-weight:400;color:var(--rs-ink-3);font-size:11px">· ${rows.length} row${rows.length===1?'':'s'}</span></div><div style="overflow-x:auto"><table><thead><tr><th>Date</th><th>Day</th><th>Shift</th><th>Physician</th><th>Hospital</th><th>Subspecialty</th><th>Slot</th><th>Notes</th></tr></thead><tbody>`;
+  let html = `<div class="card"><div class="card-title">DR Assignments — Week of ${escHtml(wkLabel)} <span style="font-weight:400;color:var(--rs-ink-3);font-size:11px">· ${rows.length} row${rows.length===1?'':'s'}</span></div><div class="scroll-x"><table><thead><tr><th>Date</th><th>Day</th><th>Shift</th><th>Physician</th><th>Hospital</th><th>Subspecialty</th><th>Slot</th><th>Notes</th></tr></thead><tbody>`;
   rows.forEach(s => {
     const p = _physById(s.physId);
     const pn = p ? `${p.last}, ${p.first}` : `Phys#${s.physId}`;
     const dowName = parseDateLocal(s.date).toLocaleString('default', {weekday:'short'});
-    const cls = s.shift==='1st'?'tb':s.shift==='2nd'?'tg':s.shift==='3rd'?'ta':'tpk';
+    const cls = s._call==='hol'?'tp':s._call==='wknd'?'tt':s.shift==='1st'?'tb':s.shift==='2nd'?'tg':s.shift==='3rd'?'ta':'tpk';
     html += `<tr><td>${escHtml(s.date)}</td><td>${escHtml(dowName)}</td><td><span class="tag ${cls}">${escHtml(s.shift||'')}</span></td><td>${escHtml(pn)}</td><td>${escHtml(s.site||'')}</td><td>${escHtml(s.sub||'')}</td><td>${escHtml(s.slotLabel||'')}</td><td style="color:var(--txt2);font-size:11px">${escHtml(s.notes||'')}</td></tr>`;
   });
   html += '</tbody></table></div></div>';
@@ -431,25 +458,25 @@ function _diagnoseDRImports(){
     const ms2 = monthsWithType('2nd');
     const ms3 = monthsWithType('3rd');
     const allMonths = [...new Set([...ms2, ...ms3])].sort();
-    verdictHtml = `<div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:12px 14px;color:#78350f">
+    verdictHtml = `<div style="background:var(--amber-bg);border:1px solid var(--amber);border-radius:var(--rl);padding:12px 14px;color:var(--amber-t)">
       <strong>⚠ Most likely cause: viewing the wrong month.</strong><br>
       The calendar is showing <strong>${escHtml(ymView)}</strong> but no DR shifts exist for that month.
       ${allMonths.length ? `<br>2nd/3rd shifts exist for these months: <strong>${escHtml(allMonths.join(', '))}</strong> — change the Month picker above to one of those.` : '<br>You have DR shifts in other months but no 2nd/3rd in your data — confirm the import actually included those rows.'}
     </div>`;
   } else if(monthAll.length > monthShown.length && hasFilter){
-    verdictHtml = `<div style="background:#fef3c7;border:1px solid #f59e0b;border-radius:8px;padding:12px 14px;color:#78350f">
+    verdictHtml = `<div style="background:var(--amber-bg);border:1px solid var(--amber);border-radius:var(--rl);padding:12px 14px;color:var(--amber-t)">
       <strong>⚠ Most likely cause: active filters are hiding records.</strong><br>
       ${monthAll.length - monthShown.length} of ${monthAll.length} shifts in ${escHtml(ymView)} are hidden.
       <br>Click <strong>Clear filters</strong> at the top of the calendar (yellow banner) to fix.
     </div>`;
   } else if(monthAll.length === 0 && all.length === 0){
-    verdictHtml = `<div style="background:#fee;border:1px solid #dc2626;border-radius:8px;padding:12px 14px;color:#7f1d1d">
+    verdictHtml = `<div style="background:#fee;border:1px solid var(--red);border-radius:var(--rl);padding:12px 14px;color:var(--red-t)">
       <strong>✗ Critical: no DR shifts in S at all.</strong><br>
       Either the import didn't write to local state, or local state was reset.
       Check Settings → Backups for a recent restore point.
     </div>`;
   } else {
-    verdictHtml = `<div style="background:#d1fae5;border:1px solid #059669;border-radius:8px;padding:12px 14px;color:#065f46">
+    verdictHtml = `<div style="background:var(--green-bg);border:1px solid var(--green);border-radius:var(--rl);padding:12px 14px;color:var(--green-t)">
       <strong>✓ Render path looks healthy.</strong><br>
       ${monthShown.length} of ${monthAll.length} shifts in ${escHtml(ymView)} are visible.
       If a specific record still isn't showing, paste its physId + date below.
@@ -467,7 +494,7 @@ function _diagnoseDRImports(){
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px">
         <div>
           <div style="font-weight:700;margin-bottom:6px">📊 Counts (entire S)</div>
-          <div style="background:var(--bg3);padding:10px;border-radius:6px;font-size:12.5px;font-family:ui-monospace,monospace">
+          <div style="background:var(--bg3);padding:10px;border-radius:6px;font-size:12px;font-family:ui-monospace,monospace">
             Total DR shifts: <strong>${all.length}</strong><br>
             1st shifts: ${byType['1st'].length}<br>
             <strong style="color:${byType['2nd'].length>0?'var(--green-t)':'var(--red-t)'}">2nd shifts: ${byType['2nd'].length}</strong><br>
@@ -478,7 +505,7 @@ function _diagnoseDRImports(){
         </div>
         <div>
           <div style="font-weight:700;margin-bottom:6px">📅 Active month (${escHtml(ymView)})</div>
-          <div style="background:var(--bg3);padding:10px;border-radius:6px;font-size:12.5px;font-family:ui-monospace,monospace">
+          <div style="background:var(--bg3);padding:10px;border-radius:6px;font-size:12px;font-family:ui-monospace,monospace">
             In month total: <strong>${monthAll.length}</strong><br>
             1st: ${inMonth('1st').length}<br>
             <strong>2nd: ${inMonth('2nd').length}</strong><br>
@@ -488,17 +515,17 @@ function _diagnoseDRImports(){
           </div>
         </div>
       </div>
-      <div style="margin-top:14px">
+      <div class="mt14">
         <div style="font-weight:700;margin-bottom:6px">🎛 Active filters</div>
-        <div style="background:var(--bg3);padding:10px;border-radius:6px;font-size:12.5px">
+        <div style="background:var(--bg3);padding:10px;border-radius:6px;font-size:12px">
           Physician: <strong>${escHtml(fpid?(_physById(+fpid)?.last||'#'+fpid):'(all)')}</strong> &middot;
           Shift: <strong>${escHtml(fsh||'(all)')}</strong> &middot;
           Site: <strong>${escHtml(fsite||'(all)')}</strong> &middot;
           Sub: <strong>${escHtml(fsub||'(all)')}</strong>
-          ${hasFilter ? '<br><button onclick="_drcClearFilters();document.querySelector(\'.modal-wrap.open .modal-close\')?.click()" style="margin-top:8px;background:#fff;border:1px solid #f59e0b;color:#78350f;font-size:12px;font-weight:600;padding:6px 12px;border-radius:6px;cursor:pointer">Clear all filters now</button>' : ''}
+          ${hasFilter ? '<br><button onclick="_drcClearFilters();document.querySelector(\'.modal-wrap.open .modal-close\')?.click()" style="margin-top:8px;background:#fff;border:1px solid var(--amber);color:var(--amber-t);font-size:12px;font-weight:600;padding:6px 12px;border-radius:6px;cursor:pointer">Clear all filters now</button>' : ''}
         </div>
       </div>
-      <div style="margin-top:14px">
+      <div class="mt14">
         <div style="font-weight:700;margin-bottom:6px">🔬 Sample 2nd-shift records (first 5)</div>
         <div style="overflow-x:auto;background:var(--bg3);border-radius:6px">
           <table style="width:100%;font-size:12px;border-collapse:collapse">
@@ -518,7 +545,7 @@ function _diagnoseDRImports(){
           </table>
         </div>
       </div>
-      <div style="margin-top:14px;font-size:11.5px;color:var(--rs-ink-3);font-style:italic">
+      <div style="margin-top:14px;font-size:11px;color:var(--rs-ink-3);font-style:italic">
         If 2nd/3rd counts above are <strong>0</strong> but you expected imports, the rows never landed in S — re-run the Pick Sheet import and watch for errors in the success message. If counts are <strong>nonzero</strong> but visible-after-filters is 0, it's a filter problem.
       </div>
     </div>`;
