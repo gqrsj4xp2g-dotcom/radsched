@@ -9698,7 +9698,7 @@ create table pacs_inbound (
         coding, conference-rules, configuration, conflict-highlight, conversation,
         coverage, credit-target, cross-group, cross-page, data-integrity, expected,
         min-staffing, sell/buy, standalone, partial, official, real, full,
-        save-conflict, sync, update,
+        save-conflict, sync, update, compact, patch,
         debulking, desktop, display, enterprise, equity, generate, group, html,
         go-live, hold-to-confirm, leave-type, list-view, long-lived, look-ahead,
         manually, memoization, monthly, my-schedule, my-shifts, named,
@@ -13028,12 +13028,113 @@ function _audit(action, detail){
   }
 }
 
+// ── Compact texts (shared by the undo ring and patch saves) ───────────
+// The JSON text of a state value, as JSON.stringify writes it inside the
+// saved payload — a "part". An array becomes one text per element
+// ({ ids, tx }: ids = each element's "id" as text when every element is a
+// record with a unique string/number id, else null); anything else (and an
+// empty array) is one string. Parts are immutable and INTERNED: a text that
+// did not change is the same string in every undo entry, in the save index
+// (what the server last confirmed) and in the next save, and a value that did
+// not change at all is the same part object. That is what makes the undo ring
+// small (rs-v148: 30 deep copies of the state, 16 MB at 680 KB / 58 MB at
+// 3 MB) and a save's diff cheap.
+// _serLast: per slot (a payload key; 'undo:cfg' / 'save:cfg' because the undo
+// ring keeps the whole cfg while saves strip its secrets), the newest part —
+// only a hint for interning, never read for correctness.
+var _serLast = Object.create(null);
+function _serPart(v, slot){
+  const prev = slot ? _serLast[slot] : undefined;
+  let part;
+  if(Array.isArray(v) && v.length){
+    part = _serArrPart(v, (prev && typeof prev === 'object') ? prev : null);
+  } else {
+    const t = JSON.stringify(v);
+    if(t === undefined) return undefined;            // JSON.stringify drops the key too
+    part = (typeof prev === 'string' && prev === t) ? prev : t;
+  }
+  if(slot) _serLast[slot] = part;
+  return part;
+}
+function _serArrPart(v, prev){
+  const n = v.length, tx = new Array(n);
+  let ids = new Array(n);
+  const pIds = prev ? prev.ids : null, pTx = prev ? prev.tx : null;
+  let sameIds = !!(pIds && pIds.length === n);
+  for(let i = 0; i < n; i++){
+    const r = v[i];
+    const t = JSON.stringify(r);
+    tx[i] = (t === undefined) ? 'null' : t;            // as JSON.stringify writes it in an array
+    if(ids){
+      let sid;
+      if(r && typeof r === 'object' && !Array.isArray(r)){
+        const id = r.id;
+        if(typeof id === 'string') sid = id;
+        else if(typeof id === 'number' && isFinite(id)) sid = String(id);
+      }
+      if(sid === undefined){ ids = null; sameIds = false; }
+      else { ids[i] = sid; if(sameIds && pIds[i] !== sid) sameIds = false; }
+    }
+  }
+  if(ids && !sameIds){
+    const seen = new Set();
+    for(let i = 0; i < n; i++){ if(seen.has(ids[i])){ ids = null; break; } seen.add(ids[i]); }
+  }
+  if(pTx){
+    if(sameIds || (!ids && !pIds && pTx.length === n)){
+      // Same ids in the same order (or two id-less arrays): compare in place.
+      let same = true;
+      for(let i = 0; i < n; i++){ const p = pTx[i]; if(p === tx[i]) tx[i] = p; else same = false; }
+      if(same) return prev;
+      return { ids: sameIds ? pIds : null, tx };
+    }
+    if(ids && pIds){
+      const at = new Map();
+      for(let j = 0; j < pIds.length; j++) at.set(pIds[j], j);
+      for(let i = 0; i < n; i++){
+        const j = at.get(ids[i]);
+        if(j !== undefined){ ids[i] = pIds[j]; if(pTx[j] === tx[i]) tx[i] = pTx[j]; }
+      }
+    }
+  }
+  return { ids, tx };
+}
+function _serText(part){ return typeof part === 'string' ? part : '[' + part.tx.join(',') + ']'; }
+function _serValue(part){ return JSON.parse(_serText(part)); }
+function _serSame(a, b){
+  if(a === b) return true;
+  if(typeof a === 'string' || typeof b === 'string') return a === b;
+  if(!a || !b || a.tx.length !== b.tx.length) return false;
+  for(let i = 0; i < a.tx.length; i++) if(a.tx[i] !== b.tx[i]) return false;
+  return true;
+}
+// A value back from its part. `cur`/`live` (optional): the part of what is on
+// screen now and the live value it was taken from — array elements whose text
+// did not change are kept as they are, so only what differs is parsed.
+function _serRestoreValue(p, cur, live){
+  if(typeof p === 'string') return JSON.parse(p);
+  if(!(cur && typeof cur === 'object' && Array.isArray(live) && live.length === cur.tx.length)) return _serValue(p);
+  const n = p.tx.length, out = new Array(n);
+  const byId = !!(p.ids && cur.ids);
+  let at = null;
+  if(byId && p.ids !== cur.ids){ at = new Map(); for(let j = 0; j < cur.ids.length; j++) at.set(cur.ids[j], j); }
+  for(let i = 0; i < n; i++){
+    let j = -1;
+    if(byId){ if(!at) j = i; else { const x = at.get(p.ids[i]); if(x !== undefined) j = x; } }
+    else if(!p.ids && !cur.ids && i < cur.tx.length) j = i;
+    out[i] = (j >= 0 && cur.tx[j] === p.tx[i]) ? live[j] : JSON.parse(p.tx[i]);
+  }
+  return out;
+}
+
 /* ═══════════════════════════════════════════════════════════════════════
    UNDO / REDO RING
    Snapshots the persisted slice of S before each save fires. Cmd/Ctrl+Z
-   pops the ring and restores. Bounded at 30 entries (~30MB worst case).
+   pops the ring and restores. Bounded at 30 entries.
    Doesn't snapshot driveTimes (huge) or chat (privacy) — those are
    persistence-only fields where a "rewind" doesn't make sense.
+   rs-v149 speed work: entries hold compact texts (see "Compact texts"
+   above), not deep copies — same steps, a fraction of the memory.
 ═══════════════════════════════════════════════════════════════════════ */
 const _UNDO_MAX = 30;
 let _undoStack = [];
@@ -13043,16 +13144,33 @@ let _undoSuppressNext = false;  // set when we apply an undo, so the resulting s
 let _undoLastSnapAt = 0;
 let _undoPreEntry = false;   // rs-v146: the entry being taken holds the state BEFORE an operation (_holUndoBegin), or
                              // a load's baseline — either way the end state of the holiday operation below it
-// The schedule-shaped part of S, deep-copied (no caches, nothing derived).
-function _undoSnapNow(){
-  const SNAP_KEYS = ['physicians','sites','drSubs','irSubs','irGroups','vacations',
-    'drShifts','weekendCalls','irShifts','irCalls','holidays','openShifts',
-    'siteSlots','siteSlotsSubs','irSlots','irShiftSlots','irShiftSlotLabels',
-    'siteSlotLabels','wkndNeeds','holNeeds','cfg','holidayBlackouts','holidayNeeds',
-    'holidayDefs','natLangRules','broadcasts','shiftListings','shiftPickGroups',
-    'tumorBoards','clinics','vacPicking','nextId'];
+// The schedule-shaped part of S (no caches, nothing derived), as compact texts.
+const _UNDO_SNAP_KEYS = ['physicians','sites','drSubs','irSubs','irGroups','vacations',
+  'drShifts','weekendCalls','irShifts','irCalls','holidays','openShifts',
+  'siteSlots','siteSlotsSubs','irSlots','irShiftSlots','irShiftSlotLabels',
+  'siteSlotLabels','wkndNeeds','holNeeds','cfg','holidayBlackouts','holidayNeeds',
+  'holidayDefs','natLangRules','broadcasts','shiftListings','shiftPickGroups',
+  'tumorBoards','clinics','vacPicking','nextId'];
+function _undoSnapNow(keys){
+  const parts = Object.create(null);
+  (keys || _UNDO_SNAP_KEYS).forEach(k => {
+    if(S[k] === undefined) return;
+    const p = _serPart(S[k], k === 'cfg' ? 'undo:cfg' : k);
+    if(p !== undefined) parts[k] = p;
+  });
+  return _undoMakeSnap(parts);
+}
+// An entry's `snap` still reads like the old deep copy — entry.snap.irCalls is
+// a fresh array, Object.keys(entry.snap) its keys — but holds only the parts
+// (snap._parts); a value is parsed when it is read.
+var _undoGetters = Object.create(null);
+function _undoMakeSnap(parts){
   const snap = {};
-  SNAP_KEYS.forEach(k => { if(S[k] !== undefined) snap[k] = JSON.parse(JSON.stringify(S[k])); });
+  Object.defineProperty(snap, '_parts', { value: parts });
+  for(const k in parts){
+    const get = _undoGetters[k] || (_undoGetters[k] = function(){ return _serValue(this._parts[k]); });
+    Object.defineProperty(snap, k, { get, enumerable: true, configurable: true });
+  }
   return snap;
 }
 function _undoSnapshot(label){
@@ -13117,14 +13235,28 @@ function _undoBaseline(){
   _updateUndoUI();
 }
 
-function _undoRestore(snap){
+// cur: a snapshot of the same keys taken just before (the redo/undo entry the
+// caller pushed) — a key whose text equals it is left as it is, and in an array
+// only the elements that differ are parsed (_serRestoreValue).
+function _undoRestore(snap, cur){
   if(!snap) return;
   _isRestoring = true;
   try{
-    Object.entries(snap).forEach(([k, v]) => {
-      S[k] = v;
-      if(Array.isArray(S[k])) _wrapArray(S[k]);
-    });
+    const parts = snap._parts;
+    if(parts){
+      const now = cur && cur._parts;
+      for(const k in parts){
+        const p = parts[k], c = now ? now[k] : undefined;
+        if(c !== undefined && _serSame(p, c)) continue;
+        S[k] = _serRestoreValue(p, c, S[k]);
+        if(Array.isArray(S[k])) _wrapArray(S[k]);
+      }
+    } else {
+      Object.entries(snap).forEach(([k, v]) => {
+        S[k] = v;
+        if(Array.isArray(S[k])) _wrapArray(S[k]);
+      });
+    }
     _isRestoring = false;
     _undoSuppressNext = true;
     triggerSave();
@@ -13139,30 +13271,28 @@ function _undoRestore(snap){
 function undoLastEdit(){
   if(!_undoStack.length){ _flashHint('Nothing to undo'); return; }
   // Snapshot CURRENT state into redo before reverting.
+  let cur = null;
   try{
-    const SNAP_KEYS = Object.keys(_undoStack[_undoStack.length-1].snap);
-    const cur = {};
-    SNAP_KEYS.forEach(k => { if(S[k] !== undefined) cur[k] = JSON.parse(JSON.stringify(S[k])); });
+    cur = _undoSnapNow(Object.keys(_undoStack[_undoStack.length-1].snap));
     _redoStack.push({ label:'redo', ts:Date.now(), snap: cur });
     if(_redoStack.length > _UNDO_MAX) _redoStack.shift();
   }catch(_){}
   const entry = _undoStack.pop();
-  _undoRestore(entry.snap);
+  _undoRestore(entry.snap, cur);
   _flashHint(`↶ Undone: ${entry.label}`);
   _updateUndoUI();
 }
 
 function redoLastEdit(){
   if(!_redoStack.length){ _flashHint('Nothing to redo'); return; }
+  let cur = null;
   try{
-    const SNAP_KEYS = Object.keys(_redoStack[_redoStack.length-1].snap);
-    const cur = {};
-    SNAP_KEYS.forEach(k => { if(S[k] !== undefined) cur[k] = JSON.parse(JSON.stringify(S[k])); });
+    cur = _undoSnapNow(Object.keys(_redoStack[_redoStack.length-1].snap));
     _undoStack.push({ label:'undo', ts:Date.now(), snap: cur });
     if(_undoStack.length > _UNDO_MAX) _undoStack.shift();
   }catch(_){}
   const entry = _redoStack.pop();
-  _undoRestore(entry.snap);
+  _undoRestore(entry.snap, cur);
   _flashHint('↷ Redone');
   _updateUndoUI();
 }
@@ -16017,6 +16147,7 @@ function _applyRemoteData(d){
   }
   // Track when this data was saved so poll can detect remote changes
   if(d._dbSavedAt || d.savedAt) S._remoteSavedAt = d._dbSavedAt || d.savedAt;
+  _rsPatchNoteApplied(d);   // rs-v149 Patch saves: the save index now belongs to this row version
   // AUDIT FIX (2026-07 deep dive): invalidate the version-gated lookup caches
   // (_dateIdx via _shiftsOnDate, _physByIdMap via _physById). triggerSave normally
   // bumps them, but it is suppressed by _isRestoring during a remote apply — so
@@ -16170,7 +16301,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v148';
+const _SW_VERSION = 'rs-v149';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -16436,6 +16567,7 @@ function _initLeaderElection(){
       // its own realtime subscription.
       if(m.payload && !_isLeader){
         try{
+          if(typeof m.text === 'string') _rsRowText.set(m.payload, m.text);   // rs-v149 Patch saves
           _applyRemoteData(m.payload);
           _refreshCurrentPage();
         }catch(_){}
@@ -16550,6 +16682,7 @@ function _doSubscribeRealtimeSocket(){
         }
         try{
           const d=JSON.parse(newData);
+          _rsRowText.set(d, newData);   // rs-v149 Patch saves: the row's exact text
           // rs-v125: carry the row's saved_at COLUMN so S._remoteSavedAt holds the
           // same canonical stamp a pull returns (the JSON savedAt is the same
           // instant in a different text format).
@@ -16571,7 +16704,7 @@ function _doSubscribeRealtimeSocket(){
           _refreshCurrentPage();
           // Forward to follower tabs in this browser so they see the update
           // without each opening their own realtime subscription.
-          _bcSend({type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now()});
+          _bcSend({type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now(), text:newData});
           const si=document.getElementById('save-indicator');
           if(si){si.textContent='↻ Live update received';si.style.color='var(--blue-t)';
             setTimeout(()=>{if(si)si.textContent='';},3000);}
@@ -16692,7 +16825,7 @@ function _startPollFallback(){
         _applyRemoteData(d);
         _refreshCurrentPage();
         // Forward to follower tabs.
-        _bcSend({type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now()});
+        _bcSend({type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now(), text:_rsRowText.get(d)});
         const si=document.getElementById('save-indicator');
         if(si){si.textContent='↻ Refreshed';si.style.color='var(--blue-t)';
           setTimeout(()=>{if(si)si.textContent='';},2000);}
@@ -19100,7 +19233,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v148';
+const _RS_HTML_BUILD = 'rs-v149';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -62040,7 +62173,7 @@ if(typeof document !== 'undefined' && !window._rsVisibilityWired){
           if(d && remoteSaved > baseline + 500){
             _applyRemoteData(d);
             _refreshCurrentPage();
-            _bcSend?.({ type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now() });
+            _bcSend?.({ type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now(), text:_rsRowText.get(d) });
           }
         })().catch(() => {});
       }
@@ -62177,6 +62310,7 @@ async function _pullFromSupabase(){
     if(!data) return null;
     const parsed=JSON.parse(data.data);
     parsed._dbSavedAt=data.saved_at||parsed.savedAt||null;
+    _rsRowText.set(parsed, data.data);   // rs-v149 Patch saves: the row's exact text
     return parsed;
   }catch(e){
     _lastPullFailed = true;
@@ -62192,6 +62326,286 @@ async function _pullFromSupabase(){
     return null;
   }
 }
+
+// ── Patch saves (rs_patch_practice_cas) ───────────────────────────────
+// Every admin save used to upload the WHOLE practice — one JSON text, ~680 KB
+// in 2026-12, ~3 MB with the 2027 DR schedule — through rs_save_practice_cas.
+// Now a save sends only what changed since the version the server last
+// confirmed:
+//   • the save text is built key by key from compact texts
+//     (_rsSerializePayload; see "Compact texts") and is byte-identical to
+//     JSON.stringify(payload) — checked once per session (else: full saves of
+//     JSON.stringify for the session);
+//   • the INDEX is the server's copy as this tab knows it: the keys in order,
+//     per key its part (arrays: element texts + ids). It belongs to one row
+//     version (practice + saved_at) and is rebuilt from what the server
+//     confirmed — after this tab's save (_rsPatchConfirmed), after a load or an
+//     update from another tab or device (_rsPatchNoteApplied keeps the row's
+//     exact text; it is parsed at the next save, and a row stored in another
+//     format — jsonb text from the self-service RPCs — is not used);
+//   • the diff becomes a patch: per key set / del, per array trim + put + del +
+//     ins (after a surviving id: a record put back where it was, e.g. by Undo) +
+//     add by id (format: supabase/migrations/20261205000000_rs_patch_practice_cas.sql).
+//     A changed order of surviving ids, duplicate or missing ids or a value
+//     that is not an array: that key is sent whole.
+//     Keys must keep the server's order (new keys last), else a full save.
+//     The patch goes with the sha256 of the full new text, and only when it is
+//     clearly smaller (≤ half) than the full text. The server rebuilds the text
+//     from the stored text and writes it only if the checksum matches;
+//   • a conflict takes exactly today's path. A failure a full save would meet
+//     too (no answer from the database, an expired session, not allowed, a
+//     text the server refuses) goes back to the retry path unchanged, as a
+//     failed full save did — no second request, and it does not count against
+//     patches. A mismatch or any other error: one full save with the same
+//     compare-and-swap — unless the save watchdog has already given up on this
+//     push and started a newer one (then nothing more is sent). "Function not
+//     found" (not live yet): quiet full saves for the rest of the session.
+//     Three patch failures in a row: full saves for the rest of the session.
+// Nothing else in the save path changes (conflict probe, loss guard, mirror,
+// backups, realtime followers, audit). rsPatchStats() shows what happened.
+var _rsPatch = { off: null, idx: null, src: null, fails: 0, checked: false,
+  n: { patch: 0, full: 0, mismatch: 0, error: 0, missing: 0, retry: 0 }, last: null };
+var _rsRowText = new WeakMap();     // a parsed row → the row's exact text (pulls, realtime, tab broadcasts)
+var _RS_PATCH_MAX_OPS = 1000, _RS_PATCH_MAX_ELEMS = 500000, _RS_PATCH_MAX_KEY = 256;
+
+// '{' + keys.map(k => JSON.stringify(k) + ':' + text(k)).join(',') + '}'
+function _rsSerializePayload(payload){
+  const keys = [], parts = Object.create(null);
+  for(const k of Object.keys(payload)){
+    const p = _serPart(payload[k], k === 'cfg' ? 'save:cfg' : k);
+    if(p === undefined) continue;
+    keys.push(k); parts[k] = p;
+  }
+  const text = '{' + keys.map(k => JSON.stringify(k) + ':' + _serText(parts[k])).join(',') + '}';
+  return { keys, parts, text };
+}
+// A remote copy was applied (_applyRemoteData): the index now belongs to that
+// row version. Its exact text, when the caller had it, is parsed lazily.
+function _rsPatchNoteApplied(d){
+  try{
+    // A tab that will not patch keeps no copy of the row text: patches are off, or
+    // the user is certainly not an admin (only admins save the practice row).
+    if(_rsPatch.off || (typeof _isAdminOrSU === 'function' && typeof CU !== 'undefined' && CU && CU.role && !_isAdminOrSU())){
+      _rsPatch.idx = null; _rsPatch.src = null; return;
+    }
+    const ix = _rsPatch.idx;
+    if(ix && ix.row === _ROW_ID && _sameInstant(ix.stamp, S._remoteSavedAt)) return;   // the version we already index
+    const text = _rsRowText.get(d);
+    _rsPatch.idx = null;
+    _rsPatch.src = (typeof text === 'string' && S._remoteSavedAt) ? { row: _ROW_ID, stamp: S._remoteSavedAt, text } : null;
+  }catch(_){ _rsPatch.idx = null; _rsPatch.src = null; }
+}
+// This tab's save went through: the server holds exactly ser.text.
+function _rsPatchConfirmed(rowId, stamp, ser){
+  if(_rsPatch.off){ _rsPatch.idx = null; _rsPatch.src = null; return; }
+  _rsPatch.idx = { row: rowId, stamp, keys: ser.keys, parts: ser.parts };
+  _rsPatch.src = null;
+}
+function _rsPatchIndexFor(rowId, stamp){
+  const ix = _rsPatch.idx;
+  if(ix && ix.row === rowId && _sameInstant(ix.stamp, stamp)) return ix;
+  const src = _rsPatch.src;
+  if(!(src && src.row === rowId && _sameInstant(src.stamp, stamp))) return null;
+  _rsPatch.src = null;
+  let obj = null;
+  try{ obj = JSON.parse(src.text); }catch(_){}
+  if(!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const ser = _rsSerializePayload(obj);
+  if(ser.text !== src.text){ _syncNote('patch.index.foreign', { bytes: src.text.length }); return null; }   // another format: the full save rewrites it
+  _rsPatch.idx = { row: rowId, stamp: src.stamp, keys: ser.keys, parts: ser.parts };
+  return _rsPatch.idx;
+}
+function _rsTxBytes(tx){ let n = tx.length + 1; for(let i = 0; i < tx.length; i++) n += tx[i].length; return n; }
+// Arrays: by id (put / del / ins after a surviving id / add at the end), or by
+// position (drop the first `trim` elements, append — the audit log).
+// null = cannot; {} = no change.
+function _rsDiffById(o, c){
+  const put = [], del = [], add = [], ins = [];
+  let size = 24;
+  let same = o.ids === c.ids;
+  if(!same && o.ids.length === c.ids.length){ same = true; for(let i = 0; i < c.ids.length; i++) if(o.ids[i] !== c.ids[i]){ same = false; break; } }
+  if(same){
+    for(let i = 0; i < c.tx.length; i++) if(o.tx[i] !== c.tx[i]){ put.push([c.ids[i], c.tx[i]]); size += c.tx[i].length + c.ids[i].length + 8; }
+  } else {
+    const at = new Map();
+    for(let j = 0; j < o.ids.length; j++) at.set(o.ids[j], j);
+    const kept = new Uint8Array(o.ids.length);
+    let lastJ = -1, anchor = null;                    // anchor: the id of the last survivor seen (null: none yet)
+    const fresh = [];                                 // new records since that survivor: [anchor, text]
+    for(let i = 0; i < c.ids.length; i++){
+      const j = at.get(c.ids[i]);
+      if(j === undefined){ fresh.push([anchor, c.tx[i]]); continue; }
+      if(j < lastJ) return null;                      // survivors reordered
+      // New records followed by a survivor sit before the end: placed after their anchor (the start when null).
+      for(const f of fresh){ ins.push(f); size += f[1].length + (f[0] === null ? 4 : f[0].length + 2) + 6; }
+      fresh.length = 0;
+      lastJ = j; kept[j] = 1; anchor = c.ids[i];
+      if(o.tx[j] !== c.tx[i]){ put.push([c.ids[i], c.tx[i]]); size += c.tx[i].length + c.ids[i].length + 8; }
+    }
+    for(const f of fresh){ add.push(f[1]); size += f[1].length + 4; }   // after the last survivor: appended
+    for(let j = 0; j < o.ids.length; j++) if(!kept[j]){ del.push(o.ids[j]); size += o.ids[j].length + 4; }
+  }
+  const op = {};
+  if(put.length) op.put = put;
+  if(del.length) op.del = del;
+  if(ins.length) op.ins = ins;
+  if(add.length) op.add = add;
+  return { op, size, n: put.length + del.length + ins.length + add.length };
+}
+function _rsDiffTrim(o, c){
+  const on = o.tx.length, cn = c.tx.length;
+  let tries = 0;
+  for(let t = 0; t < on && tries < 8; t++){
+    const m = on - t;                                 // elements kept from the old array
+    if(m > cn || o.tx[t] !== c.tx[0]) continue;
+    tries++;
+    let ok = true;
+    for(let i = 1; i < m; i++) if(o.tx[t + i] !== c.tx[i]){ ok = false; break; }
+    if(!ok) continue;
+    const add = c.tx.slice(m), op = {};
+    if(t) op.trim = t;
+    if(add.length) op.add = add;
+    return { op, size: 24 + _rsTxBytes(add) + 3 * add.length, n: add.length };
+  }
+  return null;
+}
+// One key: null = unchanged; else { set } or { a } (whichever is smaller).
+function _rsDiffPart(o, c){
+  if(_serSame(o, c)) return null;
+  if(typeof o === 'string' || typeof c === 'string') return { set: _serText(c), n: 0 };
+  let best = null, bestSize = _rsTxBytes(c.tx);
+  if(o.ids && c.ids){ const r = _rsDiffById(o, c); if(r && r.size < bestSize){ best = r; bestSize = r.size; } }
+  const t = _rsDiffTrim(o, c); if(t && t.size < bestSize){ best = t; bestSize = t.size; }
+  if(best && !best.n && !best.op.trim) return null;
+  return best ? { a: best.op, n: best.n } : { set: _serText(c), n: 0 };
+}
+function _rsBuildPatch(idx, ser){
+  // The server keeps the stored key order and appends new keys: anything else is a full save.
+  const survivors = idx.keys.filter(k => k in ser.parts);
+  let s = 0;
+  for(const k of ser.keys){
+    if(k.length > _RS_PATCH_MAX_KEY) return null;
+    if(k in idx.parts){ if(survivors[s++] !== k) return null; }
+    else if(s < survivors.length) return null;
+  }
+  const ops = [];
+  let elems = 0;
+  for(const k of ser.keys){
+    const o = idx.parts[k], c = ser.parts[k];
+    if(o === undefined){ ops.push({ k, set: _serText(c) }); continue; }
+    if(o === c) continue;
+    const d = _rsDiffPart(o, c);
+    if(!d) continue;
+    elems += d.n;
+    ops.push(d.a ? { k, a: d.a } : { k, set: d.set });
+  }
+  for(const k of idx.keys) if(!(k in ser.parts)) ops.push({ k, del: true });
+  if(ops.length > _RS_PATCH_MAX_OPS || elems > _RS_PATCH_MAX_ELEMS) return null;
+  return { v: 1, ops };
+}
+async function _rsSha256Hex(text){
+  const buf = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  let h = '';
+  for(let i = 0; i < buf.length; i++) h += (buf[i] < 16 ? '0' : '') + buf[i].toString(16);
+  return h;
+}
+function _rsPatchMissing(err, res){
+  const code = String((err && err.code) || ''), msg = String((err && (err.message || err.details)) || '');
+  return code === 'PGRST202' || code === '42883' || (res && res.status === 404) || /could not find the function/i.test(msg);
+}
+function _rsPatchFailed(kind, detail){
+  _rsPatch.n[kind] = (_rsPatch.n[kind] || 0) + 1;
+  _syncNote('patch.' + kind, detail == null ? null : detail);
+}
+// A patch failed and the full save right after it went through: patches do not
+// work here where full saves do. Three in a row: full saves for the session.
+// (When the full save fails as well, the trouble is not the patch: no strike.)
+function _rsPatchStrike(){
+  _rsPatch.fails++;
+  if(_rsPatch.fails >= 3 && !_rsPatch.off){ _rsPatch.off = 'failing'; _rsPatch.idx = null; _rsPatch.src = null; _syncNote('patch.off', { why: 'failing' }); }
+}
+// A failure a full save would meet as well: no answer from the database (the
+// request failed, a gateway or the connection pool), the session's token, an
+// account that may not save, a practice text the server refuses. It goes back
+// to the caller unchanged — the retry/backoff that handled a failed full save
+// handles it, and the next push tries a patch again. It is no sign that patches
+// do not work here, so it does not count toward switching them off; and it
+// says nothing certain about whether the patch was written, so nothing is resent.
+function _rsPatchPassThrough(err, res){
+  const code = String((err && err.code) || '');
+  const st = Number((res && res.status) || (err && err.status) || 0);
+  if(!code) return true;                                               // fetch failed, timed out or was not PostgREST's answer
+  if(/^PGRST(00\d|30\d)$/.test(code)) return true;                    // PostgREST could not reach the database / the JWT
+  if(code === '42501' || code === '28000' || code === '28P01') return true;
+  if(st === 401 || st === 408 || st === 429 || st === 502 || st === 503 || st === 504) return true;
+  if(code === '22023' && /payload/i.test(String((err && err.message) || ''))) return true;   // the text itself: a full save is refused too
+  return false;
+}
+// The save itself: the patch when it can, else (and after a mismatch or an
+// error) the full save. Returns the { data, error } the caller handled before.
+// live(): false once the save watchdog has given up on this push (and started
+// a newer one) — a second request from it would then write an older state.
+async function _rsSaveRow(rowId, ser, expected, live){
+  const full = async () => {
+    _rsPatch.n.full++;
+    _rsPatch.last = { kind: 'full', bytes: ser.text.length };
+    return _supabase.rpc('rs_save_practice_cas', { p_practice: rowId, p_data: ser.text, p_expected_saved_at: expected });
+  };
+  const fallback = async (why, strike) => {
+    if(typeof live === 'function' && !live()){
+      _syncNote('patch.superseded', { why });
+      return { data: null, error: { code: '', message: 'this save was superseded by a newer one (save watchdog); its full save is not sent' } };
+    }
+    const r = await full();
+    if(strike && r && !r.error && r.data && r.data.ok === true) _rsPatchStrike();
+    return r;
+  };
+  if(_rsPatch.off || expected == null || typeof crypto === 'undefined' || !crypto.subtle) return full();
+  const idx = _rsPatchIndexFor(rowId, expected);
+  if(!idx) return full();
+  const patch = _rsBuildPatch(idx, ser);
+  if(!patch) return full();
+  const pBytes = JSON.stringify(patch).length;
+  if(pBytes * 2 > ser.text.length) return full();
+  let sha = null;
+  try{ sha = await _rsSha256Hex(ser.text); }catch(_){}
+  if(!sha) return full();
+  let res;
+  try{
+    res = await _supabase.rpc('rs_patch_practice_cas', { p_practice: rowId, p_patch: patch, p_expected_saved_at: expected, p_expected_sha256: sha });
+  }catch(e){ res = { data: null, error: e }; }
+  const err = res && res.error, d = res && res.data;
+  if(err){
+    if(_rsPatchMissing(err, res)){
+      _rsPatch.off = 'missing'; _rsPatch.n.missing++;
+      _rsPatch.idx = null; _rsPatch.src = null;
+      _syncNote('patch.unavailable', { code: String(err.code || res.status || '') });
+      return fallback('missing-fn');
+    }
+    if(_rsPatchPassThrough(err, res)){
+      _rsPatch.n.retry++;
+      _rsPatch.last = { kind: 'patch-failed', bytes: pBytes, code: String(err.code || (res && res.status) || '') };
+      return { data: null, error: err };
+    }
+    _rsPatchFailed('error', { code: String(err.code || ''), msg: String(err.message || '').slice(0, 120) });
+    return fallback('error', true);
+  }
+  if(d && d.ok === true){
+    _rsPatch.fails = 0; _rsPatch.n.patch++;
+    _rsPatch.last = { kind: 'patch', bytes: pBytes, ops: patch.ops.length, full: ser.text.length };
+    return res;
+  }
+  if(d && d.ok === false && d.conflict) return res;                        // today's conflict path
+  if(d && d.missing) return fallback('missing-row');                       // no row: the full save inserts it (or reports the conflict)
+  const mm = !!(d && d.mismatch);
+  _rsPatchFailed(mm ? 'mismatch' : 'error', { bytes: pBytes, full: ser.text.length, ops: patch.ops.length, got: mm ? 'mismatch' : (d == null ? 'no result' : 'unexpected result') });
+  return fallback(mm ? 'mismatch' : 'error', true);
+}
+function rsPatchStats(){
+  return { off: _rsPatch.off, n: Object.assign({}, _rsPatch.n), last: _rsPatch.last ? Object.assign({}, _rsPatch.last) : null,
+    indexed: !!_rsPatch.idx, pending: !!_rsPatch.src };
+}
+try{ window.rsPatchStats = rsPatchStats; }catch(_){}
 
 // ── Save-conflict handling (rs-v125) ──────────────────────────────────
 // The practice lives in ONE row; every save is a compare-and-swap against the
@@ -62267,7 +62681,7 @@ async function _pullAndApplyRemote(why){
       if(d._originTab === _TAB_ID && _isOwnPushStamp(d.savedAt)) continue;   // our own write
       _applyRemoteData(d);
       if(typeof _refreshCurrentPage === 'function') _refreshCurrentPage();
-      if(typeof _bcSend === 'function') _bcSend({type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now()});
+      if(typeof _bcSend === 'function') _bcSend({type:'remote-update', tabId:_TAB_ID, payload:d, ts:Date.now(), text:_rsRowText.get(d)});
       _syncNote('remote.pulled', { why: why || '' });
       applied = true;
     }while(_pullApplyAgain);
@@ -62407,6 +62821,7 @@ async function _resolveConflictLoadLatest(opts){
 
 let _isSaving=false;
 let _saveWatchdog=null;     // Timer that force-clears _isSaving if a push hangs.
+let _pushGen=0;             // rs-v149 speed work: numbers pushes; the watchdog bumps it when it gives up on one
 let _consecutiveSaveFails=0; // Backoff state for the retry loop below.
 const _SAVE_TIMEOUT_MS = 30000; // Supabase-default-ish; if a push exceeds this we give up.
 async function _pushToSupabase(){
@@ -62459,6 +62874,11 @@ async function _pushToSupabase(){
   // rs-v125: edits are numbered; `finally` compares against this to tell "a new
   // edit landed while we were saving" from "this push did not go through".
   const _seqAtStart = _dirtySeq;
+  // rs-v149 speed work: this push's number. When the watchdog below gives up on it (and a
+  // newer push takes over), it sends no further request (the fallback full save
+  // in _rsSaveRow) and its `finally` leaves the newer push's lock alone.
+  const _gen = ++_pushGen;
+  const _isCurrent = () => _gen === _pushGen;
   // Watchdog: if the underlying Supabase fetch hangs (mobile carrier captive
   // portal, dead TCP socket, etc.), `await` never resolves and the .finally
   // never runs — so `_isSaving` would be stuck `true` forever and every
@@ -62468,6 +62888,7 @@ async function _pushToSupabase(){
   _saveWatchdog = setTimeout(() => {
     if(_isSaving){
       console.warn('[RS] _pushToSupabase: watchdog timeout — clearing save lock');
+      _pushGen++;   // rs-v149 speed work: this push is given up on (see _isCurrent)
       _isSaving = false;
       _hasUnsavedChanges = true;
       _updateSaveUI('⚠ Save timed out — retrying','var(--red-t)');
@@ -62551,9 +62972,7 @@ async function _pushToSupabase(){
       }
     }
     const _stamp = new Date().toISOString();
-    const payload={
-      id:_pushRowId,
-      data:JSON.stringify(Object.assign(
+    const _payloadObj = Object.assign(
         _buildPersistedPayload('online'),
         {
           // Non-manifest fields handled separately — these are either
@@ -62575,8 +62994,19 @@ async function _pushToSupabase(){
           // client constant and applies forward-migrations as needed.
           _schemaVersion: _SCHEMA_VERSION,
         }
-      ))
-    };
+      );
+    // rs-v149 speed work (Patch saves): the same text as JSON.stringify(_payloadObj),
+    // built key by key so the save can be sent as a patch.
+    const _ser = _rsSerializePayload(_payloadObj);
+    if(!_rsPatch.checked || _rsPatch.off === 'selfcheck'){
+      const _ref = JSON.stringify(_payloadObj);
+      if(!_rsPatch.checked){
+        _rsPatch.checked = true;
+        if(_ref !== _ser.text){ _rsPatch.off = 'selfcheck'; _syncNote('patch.off', { why: 'selfcheck', a: _ref.length, b: _ser.text.length }); }
+      }
+      if(_rsPatch.off === 'selfcheck') _ser.text = _ref;
+    }
+    const payload={ id:_pushRowId, data:_ser.text };
     // ── Catastrophic-loss guard ──────────────────────────────────────
     // The 2026-05-19 incident: a tab with empty in-memory S overwrote
     // a 266KB DB row with 3KB of defaults, wiping every physician,
@@ -62652,11 +63082,10 @@ async function _pushToSupabase(){
     // rs-v125: remember this stamp BEFORE the round-trip — the realtime echo of
     // our own write can arrive before the RPC response does.
     _myPushStamps.push(_stamp); if(_myPushStamps.length > 8) _myPushStamps.shift();
-    const {data:_cas,error}=await _supabase.rpc('rs_save_practice_cas',{
-      p_practice:_pushRowId,
-      p_data:payload.data,
-      p_expected_saved_at:_baseRemoteSavedAt
-    });
+    // rs-v149 speed work: rs_patch_practice_cas with only what changed when it
+    // can, else (and after a mismatch or an error) rs_save_practice_cas with
+    // payload.data — same compare-and-swap, same result shape (Patch saves).
+    const {data:_cas,error}=await _rsSaveRow(_pushRowId, _ser, _baseRemoteSavedAt, _isCurrent);
     if(error)throw error;
     if(!_cas?.ok){
       const _cur = _cas?.current_saved_at || null;
@@ -62675,6 +63104,7 @@ async function _pushToSupabase(){
     _casStampRetried = false;
     S._lastSaved=new Date();
     S._remoteSavedAt = _cas.saved_at || _stamp;
+    _rsPatchConfirmed(_pushRowId, S._remoteSavedAt, _ser);   // the server holds exactly payload.data now
     // rs-v125: only stand the stale-remote guard down (and call the tab clean) if
     // no newer edit landed while this push was in the air — that edit is still
     // unsent and still needs the guard.
@@ -62700,7 +63130,8 @@ async function _pushToSupabase(){
         try{ parsed = JSON.parse(payload.data); }catch(_){}
         // rs-v125: hand followers the row's canonical saved_at too, so their
         // baseline matches what the server will report back to them.
-        if(parsed){ parsed._dbSavedAt = S._remoteSavedAt; _bcSend({type:'remote-update', tabId:_TAB_ID, payload:parsed, ts:Date.now()}); }
+        // rs-v149: …and the row's exact text, so a follower can patch on top of it.
+        if(parsed){ parsed._dbSavedAt = S._remoteSavedAt; _bcSend({type:'remote-update', tabId:_TAB_ID, payload:parsed, ts:Date.now(), text:payload.data}); }
       }
     }catch(_){}
     // Side-table dual-write (off by default). When enabled (via
@@ -62793,21 +63224,26 @@ async function _pushToSupabase(){
     _saveTimeout=setTimeout(()=>{ if(_hasUnsavedChanges) _pushToSupabase(); }, backoffMs);
     return false;
   }finally{
-    _isSaving=false;
-    clearTimeout(_saveWatchdog); _saveWatchdog = null;
-    // If a mutation landed while this save was in-flight, schedule a follow-up push
-    // so no data is lost.
-    // rs-v125: ONLY when there is new work — an edit that landed mid-flight
-    // (_dirtySeq moved) or a caller that asked to save while this push ran. A
-    // push that merely FAILED leaves _hasUnsavedChanges=true as well, and this
-    // block used to re-fire it every 250 ms regardless: a save conflict looped
-    // forever, and a network failure never got the exponential backoff the
-    // catch above schedules, because this timer replaced it.
-    const _newWork = (_dirtySeq !== _seqAtStart) || _followUpRequested;
-    _followUpRequested = false;
-    if(_hasUnsavedChanges && _newWork && !_saveConflict){
-      clearTimeout(_saveTimeout);
-      _saveTimeout=setTimeout(()=>{ _pushToSupabase(); },250);
+    // rs-v149 speed work: a push the watchdog gave up on no longer owns the lock
+    // — a newer push may be in the air. Releasing it here let a third push start
+    // beside that one with the same baseline (a needless conflict).
+    if(_isCurrent()){
+      _isSaving=false;
+      clearTimeout(_saveWatchdog); _saveWatchdog = null;
+      // If a mutation landed while this save was in-flight, schedule a follow-up push
+      // so no data is lost.
+      // rs-v125: ONLY when there is new work — an edit that landed mid-flight
+      // (_dirtySeq moved) or a caller that asked to save while this push ran. A
+      // push that merely FAILED leaves _hasUnsavedChanges=true as well, and this
+      // block used to re-fire it every 250 ms regardless: a save conflict looped
+      // forever, and a network failure never got the exponential backoff the
+      // catch above schedules, because this timer replaced it.
+      const _newWork = (_dirtySeq !== _seqAtStart) || _followUpRequested;
+      _followUpRequested = false;
+      if(_hasUnsavedChanges && _newWork && !_saveConflict){
+        clearTimeout(_saveTimeout);
+        _saveTimeout=setTimeout(()=>{ _pushToSupabase(); },250);
+      }
     }
   }
 }

@@ -13,6 +13,7 @@
 // count the shift-mirror writes — with live (not 'Imported history') DR and IR
 // holiday assignments whose calendar side is already in step.
 const { test, expect } = require('@playwright/test');
+const { installPatchPort } = require('./patch-port');
 const { openApp } = require('./helpers');
 
 function installMock() {
@@ -96,6 +97,31 @@ function installMock() {
       });
     },
     async rpc(name, args = {}) {
+      // rs_patch_practice_cas: the SQL's text rebuild (patch-port.js) + sha256
+      // check; counted with the full saves (cas/casOk/casConflict) so every
+      // assertion below holds for patch saves too. __mockPatchMissing: the
+      // function is not deployed (PostgREST PGRST202 / 404).
+      if (name === 'rs_patch_practice_cas') {
+        stats.cas++; stats.patch = (stats.patch || 0) + 1;
+        await lat(200, 320);
+        if (window.__mockPatchMissing) { stats.patchMissing = (stats.patchMissing || 0) + 1; return { data: null, status: 404, error: { code: 'PGRST202', message: 'Could not find the function public.rs_patch_practice_cas(p_expected_saved_at, p_expected_sha256, p_patch, p_practice) in the schema cache' } }; }
+        const id = args.p_practice, r = readRow(id);
+        const pgRow = r ? { data: r.data, saved_at: r.saved_at_ms } : null;
+        const res = await window.__rsPatchPort.apply(pgRow, args, (cur, exp) => cur === (exp == null ? null : Date.parse(exp)));
+        if (res.error) return { data: null, error: res.error };
+        if (res.data) {
+          if (res.data.conflict) { stats.casConflict++; return { data: { ok: false, conflict: true, current_saved_at: pgTs(res.data.current_saved_at) }, error: null }; }
+          if (res.data.mismatch) stats.patchMismatch = (stats.patchMismatch || 0) + 1;
+          return { data: res.data, error: null };
+        }
+        const now = readRow(id);                              // the sha256 was async: re-check, then write (sync)
+        if (!now || now.saved_at_ms !== r.saved_at_ms) { stats.casConflict++; return { data: { ok: false, conflict: true, current_saved_at: pgTs(now ? now.saved_at_ms : null) }, error: null }; }
+        let ms = Date.now(); try { const t = Date.parse(JSON.parse(res.text).savedAt); if (!isNaN(t)) ms = t; } catch (_) {}
+        localStorage.setItem(KEY + id, JSON.stringify({ data: res.text, saved_at_ms: ms }));
+        stats.casOk++; stats.patchOk = (stats.patchOk || 0) + 1;
+        setTimeout(() => emit(id), 70);
+        return { data: { ok: true, saved_at: pgTs(ms) }, error: null };
+      }
       if (name !== 'rs_save_practice_cas') { await lat(20, 50); return { data: null, error: null }; }
       stats.cas++;
       await lat(200, 320);
@@ -217,6 +243,7 @@ async function openTab(context) {
   const page = await context.newPage();
   await openApp(page, '/index.html?e2e=quiet');
   await page.waitForFunction(() => typeof _pushToSupabase === 'function');
+  await installPatchPort(page);
   await page.evaluate(installMock);
   return page;
 }

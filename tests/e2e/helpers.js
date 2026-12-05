@@ -1,4 +1,5 @@
 const { expect } = require('@playwright/test');
+const { installPatchPort, PATCH_MISSING } = require('./patch-port');
 
 const SUPABASE_HOST = 'https://tpbgwvisikbuqhmlqtky.supabase.co';
 
@@ -31,8 +32,14 @@ async function openApp(page, path = '/index.html?e2e=1', options = {}) {
   await page.waitForFunction(() => typeof window.launchApp === 'function' && typeof window.renderSystemHealth === 'function');
 }
 
-async function installSyntheticSupabase(page, { session = null, aal = 'aal2', mfaFactors = null } = {}) {
-  await page.evaluate(({ session, aal, mfaFactors }) => {
+// The mock serves rs_patch_practice_cas with the same text rebuild as the SQL
+// (patch-port.js) and checks the sha256, so every spec that saves runs on patch
+// saves. patchMissing: true (or window.__rsMockPatchMissing = true later) makes
+// the function "not deployed" — PostgREST's PGRST202 / 404.
+async function installSyntheticSupabase(page, { session = null, aal = 'aal2', mfaFactors = null, patchMissing = false } = {}) {
+  await installPatchPort(page);
+  await page.evaluate(({ session, aal, mfaFactors, patchMissing, PATCH_MISSING }) => {
+    window.__rsMockPatchMissing = !!patchMissing;
     const mockRows = [];
     const mockAuditRows = [];
     const mockBackupRows = [];
@@ -108,7 +115,9 @@ async function installSyntheticSupabase(page, { session = null, aal = 'aal2', mf
         };
       },
     });
+    const saveLog = [];      // one entry per save RPC: { fn, ok, bytes, … }
     const mock = {
+      __saveLog: saveLog,
       __rows: mockRows,
       __auditRows: mockAuditRows,
       __backupRows: mockBackupRows,
@@ -117,18 +126,45 @@ async function installSyntheticSupabase(page, { session = null, aal = 'aal2', mf
         return tableApi(tableName);
       },
       async rpc(name, args = {}) {
+        if (name === 'rs_patch_practice_cas') {
+          const id = args.p_practice;
+          const existing = mockRows.find(row => String(row?.id) === String(id));
+          const ops = (args.p_patch && Array.isArray(args.p_patch.ops)) ? args.p_patch.ops : [];
+          const entry = { fn: 'patch', bytes: JSON.stringify(args.p_patch || null).length, ops: ops.length,
+            // per op: "key:set", "key:del" or "key:a(p<put>,d<del>,+<add>[,i<ins>][,t<trim>])"
+            kinds: ops.map(o => o.k + ':' + ('set' in o ? 'set' : 'del' in o ? 'del'
+              : `a(p${(o.a.put || []).length},d${(o.a.del || []).length},+${(o.a.add || []).length}${(o.a.ins || []).length ? ',i' + o.a.ins.length : ''}${o.a.trim ? ',t' + o.a.trim : ''})`)) };
+          if (window.__rsMockRecordCases) entry.case = { stored: existing ? existing.data : null, patch: args.p_patch, sha: args.p_expected_sha256 };
+          saveLog.push(entry);
+          if (window.__rsMockPatchMissing) { entry.result = 'missing-fn'; return JSON.parse(JSON.stringify(PATCH_MISSING)); }
+          const res = await window.__rsPatchPort.apply(existing ? { data: existing.data, saved_at: existing.saved_at || null } : null, args,
+            (a, b) => (a || null) === (b || null));
+          if (res.error || res.data) {
+            entry.result = res.error ? 'error' : (res.data.conflict ? 'conflict' : res.data.mismatch ? 'mismatch' : res.data.missing ? 'missing' : 'other');
+            return { data: res.data || null, error: res.error || null };
+          }
+          let parsed = {};
+          try { parsed = JSON.parse(res.text); } catch (_) {}
+          const savedAt = parsed.savedAt || new Date().toISOString();      // the trigger: saved_at from savedAt
+          replaceById(mockRows, { id, data: res.text, saved_at: savedAt });
+          entry.result = 'ok';
+          if (entry.case) entry.case.expected = res.text;
+          return { data: { ok: true, saved_at: savedAt }, error: null };
+        }
         if (name === 'rs_save_practice_cas') {
           const id = args.p_practice;
           const existing = mockRows.find(row => String(row?.id) === String(id));
           const current = existing?.saved_at || null;
           const expected = args.p_expected_saved_at || null;
           if (current !== expected) {
+            saveLog.push({ fn: 'full', bytes: String(args.p_data || '').length, result: 'conflict' });
             return { data: { ok: false, conflict: true, current_saved_at: current }, error: null };
           }
           let parsed = {};
           try { parsed = JSON.parse(args.p_data); } catch (_) {}
           const savedAt = parsed.savedAt || new Date().toISOString();
           replaceById(mockRows, { id, data: args.p_data, saved_at: savedAt });
+          saveLog.push({ fn: 'full', bytes: String(args.p_data || '').length, result: 'ok' });
           return { data: { ok: true, saved_at: savedAt }, error: null };
         }
         return { data: null, error: null };
@@ -185,7 +221,7 @@ async function installSyntheticSupabase(page, { session = null, aal = 'aal2', mf
     _bootOnCallReminders = () => {};
     fsTryRestoreAutosave = () => {};
     _runDailyBackupIfDue = () => {};
-  }, { session, aal, mfaFactors });
+  }, { session, aal, mfaFactors, patchMissing, PATCH_MISSING });
 }
 
 async function launchSyntheticUser(page, role = 'superuser', options = {}) {
