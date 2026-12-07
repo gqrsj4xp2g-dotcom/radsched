@@ -714,6 +714,77 @@ test('a physician tab keeps no copy of the practice text after a load', async ({
   expect(r.stats).toMatchObject({ indexed: false, pending: false });
 });
 
+// The full save a push sends after its patch (the function's 404, an error, a
+// mismatch) gets its own save-watchdog time (30 s; 3 s here). Counted from the
+// patch's start, a full save still in the air when the watchdog fired
+// committed the older state ahead of the watchdog's newer push: a conflict.
+async function slowLinkRun(page, { lat, first }) {
+  await page.evaluate(async ({ lat, first }) => {
+    const P = window.__P;
+    P.build(2000);
+    await P.save();                                              // the row exists; this tab knows its version
+    _pullFromSupabase = window.__realPull;
+    P.fastWatchdog();
+    const mock = P.mock(), real = mock.rpc.bind(mock);
+    const sleep = ms => new Promise(res => setTimeout(res, ms));
+    window.__calls = [];
+    let n = 0;
+    const t0 = Date.now();
+    mock.rpc = async (name, args) => {
+      if (name !== 'rs_patch_practice_cas' && name !== 'rs_save_practice_cas') return real(name, args);
+      const k = ++n, fn = name === 'rs_patch_practice_cas' ? 'patch' : 'full';
+      const sent = Date.now() - t0;
+      await sleep(lat[fn]);                                      // an upload: the server applies it at the end
+      let res;
+      if (k === 1 && first === '57014') res = { data: null, status: 500, error: { code: '57014', message: 'canceling statement due to statement timeout', details: null, hint: null } };
+      else res = await real(name, args);
+      window.__calls.push(k + ':' + fn + ':' + (res.error ? (res.error.code || 'err') : res.data ? (res.data.ok ? 'ok' : res.data.conflict ? 'conflict' : 'other') : 'null')
+        + '@' + sent + '-' + (Date.now() - t0));
+      return res;
+    };
+  }, { lat, first });
+  await page.mouse.click(5, 5);
+  await page.keyboard.press('Shift');                            // a person is editing
+  await page.evaluate(() => { S.drShifts[1].notes = 'E1'; triggerSave(); });     // pushed after the 1.5 s debounce
+  await page.waitForTimeout(2_500);
+  await page.evaluate(() => { S.drShifts[2].notes = 'E2'; triggerSave(); });     // made while that push is in the air
+  await page.waitForTimeout(16_000);
+  return page.evaluate(() => {
+    const d = JSON.parse(window.__P.row());
+    return { e1: d.drShifts[1].notes, e2: d.drShifts[2].notes, calls: window.__calls, same: window.__P.storedIsFull(),
+      conflict: _saveConflict ? { auto: _saveConflict.auto } : null, banner: !!document.getElementById('rs-conflict-banner'),
+      unsaved: _hasUnsavedChanges };
+  });
+}
+
+test('a patch that fails slowly, then a full save still in the air when the save watchdog would have fired, saves both edits without a conflict', async ({ page }) => {
+  test.setTimeout(60_000);
+  await setup(page);
+  // The patch answers a statement timeout (57014) after 2.4 s; the full save takes 2.4 s; the watchdog is 3 s.
+  const r = await slowLinkRun(page, { lat: { patch: 2_400, full: 2_400 }, first: '57014' });
+  expect(r.e1).toBe('E1');
+  expect(r.e2, JSON.stringify(r)).toBe('E2');
+  expect(r.calls.map(c => c.replace(/@.*/, ''))).toEqual(['1:patch:57014', '2:full:ok', '3:patch:ok']);
+  expect(r.conflict, JSON.stringify(r)).toBe(null);
+  expect(r.banner).toBe(false);
+  expect(r.unsaved).toBe(false);
+  expect(r.same).toBe(true);
+});
+
+test('with the function missing, a first save whose 404 and full save together outlast the save watchdog saves both edits without a conflict', async ({ page }) => {
+  test.setTimeout(60_000);
+  await setup(page, { patchMissing: true });
+  // The 404 comes after 1.8 s, the full save takes 2.6 s (together past the 3 s watchdog; each alone within it, as in rs-v148).
+  const r = await slowLinkRun(page, { lat: { patch: 1_800, full: 2_600 } });
+  expect(r.e1).toBe('E1');
+  expect(r.e2, JSON.stringify(r)).toBe('E2');
+  expect(r.calls.map(c => c.replace(/@.*/, ''))).toEqual(['1:patch:PGRST202', '2:full:ok', '3:full:ok']);
+  expect(r.conflict, JSON.stringify(r)).toBe(null);
+  expect(r.banner).toBe(false);
+  expect(r.unsaved).toBe(false);
+  expect(r.same).toBe(true);
+});
+
 // ── Random edit sequences; the cases feed tests/sql/patch-practice.mjs ────────
 async function randomRun(page, { nDr, rounds, seed, record }) {
   await setup(page);

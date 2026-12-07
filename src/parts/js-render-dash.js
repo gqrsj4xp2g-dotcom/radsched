@@ -178,7 +178,7 @@ function renderDash(){
   const open=S.openShifts.filter(o=>!o.claimedBy).length;
   const anchPhys=S.physicians.filter(p=>p.anchorSite);
   const anchOk=anchPhys.filter(p=>{const c=ancComp(p.id,ym);return c&&c.ok;}).length;
-  const _adminPages=new Set(['physicians','anchor-report','fte','shift-tally','auto-assign','ir-auto','ir-rebalance','ir-shift-auto','user-mgmt','settings','practices','site-slots','ir-slots','ir-shift-slots','dr-builder','dr-weekends','wk-aa','ir-shifts','ir-builder','ai-agent','import','vac-pick','vacations','unfilled']);
+  const _adminPages=new Set(['physicians','phys-sched','anchor-report','fte','shift-tally','auto-assign','ir-auto','ir-rebalance','ir-shift-auto','user-mgmt','settings','practices','site-slots','ir-slots','ir-shift-slots','dr-builder','dr-weekends','wk-aa','ir-shifts','ir-builder','ai-agent','import','vac-pick','vacations','unfilled']);
   // Null guard — see dash-greet comment above.
   const dm=document.getElementById('dash-metrics');
   if(dm) dm.innerHTML=[

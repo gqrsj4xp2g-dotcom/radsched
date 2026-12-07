@@ -11,6 +11,7 @@ RadScheduler authorization is enforced in two places:
 | Capability | `superuser` | `admin` | `user` |
 |---|---:|---:|---:|
 | View own practice schedule | yes | yes | yes |
+| Open Physician Schedules; download another physician's schedule (Excel) | yes with `aal2` | yes with `aal2` | no; their own only, from My Schedule |
 | Edit schedule data for own practice | yes | yes | yes, through permitted in-app workflows |
 | Open Tools / Settings / user management | yes | yes | no |
 | Create or edit users through `create-user` | yes | yes | no |
