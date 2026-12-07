@@ -1057,6 +1057,8 @@ tbody tr:hover{background:var(--bg3)}
        that wraps inline flex boxes would size each row to its whole name) and does not size the page by it. */
     #p-callpools { flex-wrap:nowrap !important; contain:inline-size; }
     #p-callfte-w { contain:inline-size; }
+    /* IR Shift Builder, "Day shifts to check" (rs-v152): a name or a date in one piece on a phone; the table scrolls. */
+    #irs-daygroup { contain:inline-size; } #irs-daygroup :is(th, td, td span) { white-space:nowrap; }
     /* Settings: a checkbox with a sentence beside it (wraps under its own text, never under the box). */
     .cfg-switch { display:flex; align-items:flex-start; gap:8px; text-transform:none; letter-spacing:0; font-size:12px; font-weight:600; color:var(--txt); cursor:pointer; margin:0; }
     .cfg-switch > input { flex:none; width:16px; height:16px; margin:1px 0 0; }
@@ -3235,11 +3237,11 @@ tbody tr:hover{background:var(--bg3)}
       <button type="button" class="bsm" id="p-callfte-add" onclick="_cfteAddRow()">+ Add row</button>
       <div id="p-callfte-msg" class="cfte-msg" aria-live="polite"></div>
       <div id="p-callfte-sum" class="cfte-sum" aria-live="polite"></div>
-      <div class="muted-xs mt8">Each call group's call is shared by call FTE, and the Settings yearly maximums are one total over all their groups, scaled by their call FTE over the year. From and To are included; leave one blank for open-ended. Once there are rows, a date with no row in a group means no call there.</div>
+      <div class="muted-xs mt8">Each call group's call is shared by call FTE, and the Settings yearly maximums are one total over all their groups, scaled by their call FTE over the year. From and To are included; leave one blank for open-ended. Once there are rows, a date with no row in a group means no call there. Call for another group never moves the regular workday: on those days they still work in their own IR Group above.</div>
     </div>
     <div class="fg" id="p-callpools-w" style="display:none"><label>Also takes IR call for <span style="font-size:10px;font-weight:400;color:var(--txt3)">(in order of preference)</span></label>
       <div id="p-callpools" style="display:flex;flex-direction:column;gap:2px;margin-top:4px"></div>
-      <div class="muted-xs mt8">IR call pools are the IR groups. Call is shared out in the physician's own group first (with call FTE by group: the groups they have call FTE in); open calls a ticked group still has then go to everyone who ticks it, most room left under the Settings maximum first — weekend call only, while Settings → “Weekday call: each pool covers its own weekdays” is on. The order only decides which group their spare room goes to first. Their procedure shift stays at their own primary site.</div></div>
+      <div class="muted-xs mt8">IR call pools are the IR groups. Call is shared out in the physician's own group first (with call FTE by group: the groups they have call FTE in); open calls a ticked group still has then go to everyone who ticks it, most room left under the Settings maximum first — weekend call only, while Settings → “Weekday call: each pool covers its own weekdays” is on. The order only decides which group their spare room goes to first. Call for another group never moves the regular workday: on those days they still work in their own IR Group.</div></div>
     <!-- ANCHOR SITE -->
     <div class="fg" style="background:var(--amber-bg);border:1px solid var(--amber-bg);border-radius:var(--r);padding:10px 12px;margin-bottom:8px">
       <label style="color:var(--amber-t)">⚓ Anchor Site (physician must have ≥60% of shifts here)</label>
@@ -4106,6 +4108,7 @@ tbody tr:hover{background:var(--bg3)}
   <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
     <button class="br bsm" onclick="clearIRShifts('all')" title="Clear all entries from this schedule">🗑 Reset All</button>
   </div>
+  <div id="irs-daygroup" class="admin-only"></div>   <!-- rs-v152: workdays at another group's site, shifts left from removed calls (_renderDayGroupCard) -->
 
 
 
@@ -11808,32 +11811,45 @@ async function clearIRCalls(mode){
   // only TAGGED "(Holiday)" with no assignment behind it is a leftover and is cleared like any other.
   const _keepIds=_holBackedCallIds(targets), kept=_keepIds.size;
   if(kept) targets=targets.filter(c=>!_keepIds.has(c.id));
+  // rs-v152: the procedure shifts made only for the cleared weekday calls go with them; they used to stay
+  // behind. One whose physician keeps a weekday call that day (holiday call) stays, and so does a day already
+  // worked: today onward only.
+  const _today=_todayLocalISO();
+  const _pairedOf=calls=>_irPairedLeft({gone:new Set(calls.map(c=>c.id)), keys:new Set(calls.filter(c=>c.callType!=='weekend'&&c.date>=_today).map(c=>c.physId+'|'+c.date))});
   const keptNote = kept ? `${kept} holiday call${kept===1?'':'s'} stay${kept===1?'s':''}: holiday call follows the Holiday Call page.` : '';
   if(!targets.length){ if(typeof _toast==='function') _toast(kept?`No regular IR calls to clear. ${keptNote}`:'No IR calls to clear.', 'info'); return; }
   const scopeLabel = mode==='month' ? `for ${escHtml(ym)}` : '(all months)';
+  const _nP=_pairedOf(targets).length, _pairedNote=_nP?`${_nP} day shift${_nP===1?'':'s'} made only for ${_nP===1?'one of these calls goes':'these calls go'} too. Shifts before today, from the shift builder, or added or changed by hand stay.`:'';
   const ok = (typeof _rsConfirm === 'function')
     ? await _rsConfirm({
         title: `Delete ${targets.length} IR call${targets.length===1?'':'s'}?`,
-        bodyHtml: `<div style="font-size:12px;line-height:1.5">Scope: ${scopeLabel}${kept?`<br>${escHtml(keptNote)}`:''}<br><span style="color:var(--rs-ink-3)">This cannot be undone except via Settings → Backups.</span></div>`,
+        bodyHtml: `<div style="font-size:12px;line-height:1.5">Scope: ${scopeLabel}${kept?`<br>${escHtml(keptNote)}`:''}${_pairedNote?`<br>${escHtml(_pairedNote)}`:''}<br><span style="color:var(--rs-ink-3)">To take it back: Undo on the message that follows, or in the ⋯ menu while this page stays open; later, Settings → Backups.</span></div>`,
         confirmLabel: 'Delete',
         destructive: true,
       })
-    : confirm(`Delete ${targets.length} IR call(s)? ${keptNote} This cannot be undone.`);
+    : confirm(`Delete ${targets.length} IR call(s)? ${keptNote} ${_pairedNote}`);
   if(!ok) return;
+  if(typeof _snapshotBeforeBulk==='function'){ try{ await _snapshotBeforeBulk('clear-ir-calls'); }catch(_){} }   // a failed backup does not stop it, as everywhere
   const shown=new Set(targets.map(c=>c.id));
   targets=S.irCalls.filter(c=>shown.has(c.id)&&(mode!=='month'||c.date.startsWith(ym)));
   const nowBacked=_holBackedCallIds(targets);
   targets=targets.filter(c=>!nowBacked.has(c.id));
-  if(!_canEditScheduleRows(targets)) return;
+  const paired=new Set(_pairedOf(targets).map(s=>s.id));
+  if(!_canEditScheduleRows(targets)) return;       // the paired shifts are on the same dates
   const ids=new Set(targets.map(c=>c.id));
   // Audit trail (rs-v140): on 2026-11-30 "Reset All" removed every IR call and left no trace.
   if(typeof _audit==='function') _audit('irCall.clear',{count:ids.size, scope:mode==='month'?`month ${ym}`:'all months',
-    holidayCallsKept:kept, leftoverHolidayCalls:targets.filter(c=>_isHolidaySyncedCall(c)).length});
+    holidayCallsKept:kept, leftoverHolidayCalls:targets.filter(c=>_isHolidaySyncedCall(c)).length, pairedShiftsRemoved:paired.size});
+  const _undo=_holUndoBegin('IR calls cleared');      // one Undo step: the calls and their shifts together
   S.irCalls=S.irCalls.filter(c=>!ids.has(c.id));
+  if(paired.size) S.irShifts=S.irShifts.filter(s=>!paired.has(s.id));
   triggerSave();
+  _holUndoEnd(_undo);
   if(typeof renderIRWeekBuilder==='function') renderIRWeekBuilder();
   if(typeof renderIRList==='function') renderIRList();
-  _updateSaveUI(`✓ Cleared ${ids.size} IR call(s)${kept?` · ${kept} holiday call${kept===1?'':'s'} kept`:''}`,'var(--green-t)');
+  const _done=`Cleared ${ids.size} IR call(s)${paired.size?` and ${paired.size} day shift(s) made only for them`:''}${kept?` · ${kept} holiday call${kept===1?'':'s'} kept`:''}`;
+  _updateSaveUI('✓ '+_done,'var(--green-t)');
+  if(typeof _toastUndoStep==='function') _toastUndoStep(_done+'.', _undo);
 }
 // The ids, among calls, of holiday-synced IR calls a current holiday assignment stands behind: same
 // physician, and one of their holiday dates is filed on that call's slot (_holIRCallSlot). rs-v141.
@@ -12331,6 +12347,8 @@ function _diagnoseSlotUnfillable(slot, opts){
     // Pre-existing assignments
     if((S.irShifts || []).find(s => s.physId === p.id && s.date === slot.date)) reasons.push('already has IR shift on this date');
     if((S.drShifts || []).find(s => s.physId === p.id && s.date === slot.date && s.shift !== 'Home')) reasons.push('already has DR shift on this date');
+    // On call for this slot's group while their own group is another: the workday stays in their own group
+    const dayGroup = typeof _irDayGroupBlock === 'function' ? _irDayGroupBlock(p, slot.site, slot.date) : '';
     // Existing IR call same date (would conflict with day shift)
     try{
       const onCall = (S.irCalls || []).some(ic => {
@@ -12343,7 +12361,8 @@ function _diagnoseSlotUnfillable(slot, opts){
         }
         return false;
       });
-      if(onCall) reasons.push('on IR call');
+      if(dayGroup) reasons.push(dayGroup);       // rs-v152: says which call, and where the workday stays
+      else if(onCall) reasons.push('on IR call');
     }catch(_){}
     // Group / fill-in eligibility (slot belongs to one IR group; phys is in another and isn't a fill-in)
     if(slot._group && p.irGroup && slot._group !== p.irGroup){
@@ -12354,7 +12373,7 @@ function _diagnoseSlotUnfillable(slot, opts){
       }
     }
     // Per-physician slot eligibility (anchors/fillins for mixed-role sites)
-    try{ if(typeof _irsaEligibleForSlot === 'function' && !_irsaEligibleForSlot(p, slot)) reasons.push('not eligible for this site (per anchor/fill-in roster)'); }catch(_){}
+    try{ if(typeof _irsaRosterOk === 'function' && !_irsaRosterOk(p, slot)) reasons.push('not eligible for this site (per anchor/fill-in roster)'); }catch(_){}
     // Site rules (max per month / week / blocked / preferred shifts)
     try{ if(typeof irSiteRuleOk === 'function' && !irSiteRuleOk(p, slot.site, slot.date)) reasons.push(`site rule blocks ${slot.site}`); }catch(_){}
     // Day condition
@@ -12412,7 +12431,7 @@ function _assignOverQuotaNow(payload){
   // Re-validate the hard constraints. Quota is intentionally NOT
   // checked here — that's exactly the override the admin is asking
   // for. But everything else must still hold.
-  let alsoOnCall = false;
+  let alsoOnCall = false, _dg = '';
   try{
     if(typeof vacDays === 'function' && vacDays(physId).has(date)){
       alert(`${p.last} is on vacation on ${date}. Remove the vacation entry first.`);
@@ -12441,9 +12460,12 @@ function _assignOverQuotaNow(payload){
     if(typeof callDayRulesOk === 'function' && !callDayRulesOk(p, _ctx)){
       if(!confirm(`Call-day site rule says ${p.last} should be at a different site for this date (they're on call). Assign anyway?`)) return;
     }
+    _dg = _irDayGroupBlock(p, site, date);
+    if(_dg && !confirm(`${p.last} is ${_dg}.\n\nAssign to ${site} anyway?`)) return;
   } catch(_){ /* defensive — never let the re-validation throw block the override */ }
   const newId = S.nextId++;
   const note = `Manual over-quota override${alsoOnCall ? ' (also on call)' : ''}`;
+  const _ownG = (_dg && p.irGroup) || irGroup || p.irGroup || '';   // rs-v152: on call for the slot's group, it counts under their own
   (S.irShifts = S.irShifts || []).push({
     id: newId,
     physId,
@@ -12452,10 +12474,10 @@ function _assignOverQuotaNow(payload){
     site,
     sub: '',
     slotLabel: slotLabel || '',
-    irGroup: irGroup || p.irGroup || '',
+    irGroup: _ownG,
     notes: note,
   });
-  if(typeof _audit === 'function') _audit('irShift.overrideOverQuota', { id: newId, physId, date, site, slotLabel: slotLabel||'', irGroup: irGroup||p.irGroup||'' });
+  if(typeof _audit === 'function') _audit('irShift.overrideOverQuota', { id: newId, physId, date, site, slotLabel: slotLabel||'', irGroup: _ownG });
   if(typeof triggerSave === 'function') triggerSave();
   if(typeof _afterMutation === 'function') _afterMutation();
   if(typeof _toast === 'function') _toast(`✓ Assigned ${p.last} to ${site}${slotLabel?' · '+slotLabel:''} on ${date} (over-quota override).`, 'ok');
@@ -12491,7 +12513,7 @@ function _renderUnfilledDiagnostic(unfilledSlots, opts){
   };
   let html = '<div class="card" style="margin-bottom:10px;border-left:3px solid var(--red,#dc2626)">' +
     '<div class="card-title">⚠ Unfillable Slots — ' + unfilledSlots.length + '</div>' +
-    '<div class="note ni" style="font-size:11px;margin-bottom:8px">Each row below is a slot the solver could not fill. Expand to see why each physician was excluded — fix the underlying rule, raise a quota, or use the cross-coverage pool to manually assign. A universal-holiday badge (🎉) marks dates that the auto-assigner SHOULD have skipped (Christmas, Thanksgiving, etc.) — these are expected and need Holiday Call coverage, not regular auto-assign.</div>';
+    '<div class="note ni" style="font-size:11px;margin-bottom:8px">Each row below is a slot the solver could not fill. Expand to see why each physician was excluded — fix the underlying rule, raise a quota, or use the cross-coverage pool to manually assign. A physician on call for another IR group works that day in their own group, so they are not placed at the other group\'s sites. A universal-holiday badge (🎉) marks dates that the auto-assigner SHOULD have skipped (Christmas, Thanksgiving, etc.) — these are expected and need Holiday Call coverage, not regular auto-assign.</div>';
   unfilledSlots.forEach(slot => {
     const diag = _diagnoseSlotUnfillable(slot, opts);
     // Aggregate first reason per phys → histogram for the summary line.
@@ -17014,7 +17036,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v151';
+const _SW_VERSION = 'rs-v152';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -19394,6 +19416,8 @@ function _irCallHardBlock(p, date, kind, g){
   for(const d of span) if(!tbRulesOk(p, { physId: p.id, date: d, site: p.irSitePrim || '', shift: k, kind: k, irGroup: g, ym }, { allowRelaxBreakable: false })) return 'conference rule (tumor board / clinic)';
   for(const d of span){ const pd = _conferenceDatesForPhys(p.id, d, d, null); if(pd && pd.has(d)) return 'participating in tumor board / clinic that day'; }
   if(!callDayRulesOk(p, ctx)) return 'call-day site rule (day shift at wrong site)';
+  const dg = _irCallDayGroupBlock(p, date, kind, g);  // already works at this group's site that day
+  if(dg) return dg;
   return _irCoverHolidayBlock(p, date, kind, g);      // a weekend in another pool: their own group's holiday weekend
 }
 // Stage 2 of the IR call builders — "cover other pools" (rs-v136). The open
@@ -19998,7 +20022,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v151';
+const _RS_HTML_BUILD = 'rs-v152';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -22323,6 +22347,7 @@ function _saveEditPhys(id){
   cancelEditPhys();
   renderPhysicians();
   if(document.getElementById('page-user-mgmt')?.classList.contains('on')) renderUserMgmt();
+  if((p.irGroup||'')!==_irGrpPrev) _irOfferDayGroupMove([p.id]);   // rs-v152: asks; nothing moves by itself
 }
 
 function cancelEditPhys(){
@@ -27294,6 +27319,10 @@ function _irsaCountsForQuota(p,slot){
 }
 
 function _irsaEligibleForSlot(p,slot){
+  // rs-v152: on call for another group that day → not at that group's sites (the workday stays in their own group).
+  return _irsaRosterOk(p,slot) && !_irDayGroupBlock(p,slot.site,slot.date);
+}
+function _irsaRosterOk(p,slot){
   // Not on staff yet (rs-v127) — applies to the greedy passes and the solver alike.
   if(slot && slot.date && !_physStartedBy(p, slot.date)) return false;
   /* At a mixed-role site, only anchors and fill-ins can be assigned.
@@ -28154,6 +28183,7 @@ function previewIRShiftAA(){
             if(!(p.irFte>0))return false;
             if(p.irGroup===grp)return false;                         // already considered in main pool
             if(xFillins.indexOf(p.id)<0)return false;                // not a registered fill-in here
+            if(_irDayGroupBlock(p,_s.site,_s.date))return false;     // on call for this group that day: the workday stays in their own group
             if(_irsaBlocked(p,_s.date,assigned))return false;
             if(_conferenceBlocksSlot(p.id,_s.date,_s.site))return false;
             var _ictx={physId:p.id,date:_s.date,site:_s.site,shift:'1st',kind:'ir-shift',irGroup:grp,ym:_mo,plan:_rp};
@@ -28773,25 +28803,34 @@ function saveEditIRShift(id){
       if(!confirm(msg)) return;
     }
   }
+  // rs-v152: given another physician, day, type or site here, or kept at the site of the group they are on call for
+  // (asked above), the shift is placed by hand from now on. With only a note, slot label or subspecialty added it
+  // keeps its mark: no bulk clear takes it (_irIsPairedShift), but it still goes when a holiday call it was made for
+  // goes to a colleague. So does that holiday shift at another site.
+  const slotEl = document.getElementById(`ire-slot-${id}`), newSlot = slotEl ? (slotEl.value||'').trim() : (s.slotLabel||'');
+  const _kept = newShift !== 'Home' && !!_irDayGroupBlock(p, newSite, newDate);
+  const _hand = _kept || newPid !== s.physId || newDate !== s.date || newShift !== s.shift
+    || (newSite !== s.site && !(s.notes||'').startsWith('Auto-paired with IR call (holiday-sync)'));
   s.physId  = newPid;
   s.date    = newDate;
   s.shift   = newShift;
   s.site    = newSite;
   s.sub     = subEl?.value || '';
   s.notes   = notesEl?.value || '';
+  if(_hand) s.notes = _irUnpairNote(s.notes, _kept);   // so it does not go or move with a call
   s.irGroup = p.irGroup || s.irGroup;
   // Per-shift slot label — overrides the auto-derived label for THIS specific
   // shift instance. Doesn't change the master S.irShiftSlotLabels mapping
   // (that lives in the IR Slots admin page); just lets the admin tag this
   // one shift with a different name without rewriting the global slot config.
-  const slotEl = document.getElementById(`ire-slot-${id}`);
-  if(slotEl) s.slotLabel = (slotEl.value||'').trim();
+  if(slotEl) s.slotLabel = newSlot;
   _editingIRShiftId = null;
   triggerSave();
   _afterMutation();
 }
 
 function renderIRShiftTable(){
+  _renderDayGroupCard();
   const tbody = document.getElementById('irs-tbody');
   if(!tbody) return;
   const fmo  = document.getElementById('irsf-mo')?.value || '';
@@ -28927,6 +28966,9 @@ function reassignIRShift(id, newPhysId){
     ? _gatherManualRuleViolations(p, { physId:newPhysId, date:s.date, site:s.site, shift:s.shift||'1st', sub:s.sub||'', kind:'ir-shift', ym:(s.date||'').slice(0,7), irGroup:p.irGroup||'' })
     : [];
   if(_v.length && !confirm(`Reassigning to ${p.last} violates ${_v.length} rule(s):\n\n  • ${_v.join('\n  • ')}\n\nReassign anyway?`)) return;
+  // rs-v152: theirs now, so it does not go when a call is cleared; at the site of the group they are on call for
+  // (asked above) it is the admin's choice, and the IR Shift Builder card does not offer to move it.
+  s.notes   = _irUnpairNote(s.notes, s.shift !== 'Home' && !!_irDayGroupBlock(p, s.site, s.date));
   s.physId  = newPhysId;
   s.irGroup = p.irGroup || s.irGroup;
   if(typeof _audit === 'function') _audit('irShift.reassign', { id, date:s.date, site:s.site, toPhysId:newPhysId });
@@ -29662,6 +29704,7 @@ async function applyPhysImport(){
   }
   if(typeof triggerSave === 'function') triggerSave();
   if(typeof _afterMutation === 'function') _afterMutation();
+  _irOfferDayGroupMove(_holBefore.filter(b => (b.p.irGroup || '') !== b.g).map(b => b.p.id));   // rs-v152: as Physicians → Save
   document.getElementById('xl-phys-preview').innerHTML = `<div class="note ns">✓ Created <strong>${created}</strong> · Updated <strong>${updated}</strong> physician${(created+updated)===1?'':'s'}.</div>`;
   document.getElementById('xl-phys-actions').style.display = 'none';
   _xlPhysData = null;
@@ -29728,7 +29771,8 @@ function doReassignHoliday(id){
   const rows = typeof _holScopeRows === 'function' ? _holScopeRows(h, _scope) : [h];
   if(newPhysId === h.physId || !rows.length){ closeModal('link-modal'); return; }
   if(!_holCanEditRows(rows)) return;   // rs-v145: also the month of their IR call record (Fri Dec 31 of a Jan 1–2 block)
-  { const _np=_physById(newPhysId); if(_np && !_confirmBeforeStart(_np,rows.map(r => r.date))) return; }
+  { const _np=_physById(newPhysId); if(_np && !_confirmBeforeStart(_np,rows.map(r => r.date))) return;
+    if(_np && !_holDayGroupAsk(_np,rows.filter(r => !_holIsHistRow(r)).map(r => r.date),h.group)) return; }   // rs-v152
   const isIR = h.group === 'IR' || /^IR-/.test(h.group||'');
   const _undo = _holUndoBegin('reassign holiday call');   // one undo step: the state before the first write
   const oldPhysId = h.physId, dates = rows.map(r => r.date), ids = new Set(rows.map(r => r.id));
@@ -30581,6 +30625,8 @@ async function resolveSwap(id,status){
       const p=(S.physicians||[]).find(x=>x.id===to);
       if(incoming.site && p?.allowedSites?.length && !p.allowedSites.includes(incoming.site))
         conflicts.push(pname(to)+' is not allowed at '+incoming.site);
+      const _dg=_irTransferDayGroupWhy(p,incoming,outgoing);   // rs-v152: the workday follows the day group
+      if(_dg) conflicts.push(pname(to)+' '+_dg);
       if(!p || incoming.kind!=='irc') return;
       const yr=start.slice(0,4), kind=incoming.callType==='weekend'?'weekend':'daily';
       const lose=outgoing?.kind==='irc'&&outgoing.callType===incoming.callType&&outgoing.date.slice(0,4)===yr?1:0;
@@ -32753,6 +32799,8 @@ async function requestClaim(listingId){
     if(_me && !_confirmIrCallMax(_me, l.shift.callType==='weekend'?'weekend':'daily', l.shift.date)) return;
   }
   if(!l.assignment){ _toast('Ask the seller to relist this older listing with the current coverage.','warn'); return; }
+  const _me2=(S.physicians||[]).find(x=>x.id===CU.physId), _dg=_irTransferDayGroupWhy(_me2,l.assignment);   // rs-v152
+  if(_dg && !confirm(`${_me2.last} ${_dg}.\n\nClaim it anyway?`)) return;
   const note = prompt(`Add a note to ${pname(l.sellerPhysId)} (optional):`, '');
   if(note===null) return;
   const message=note.trim();
@@ -32876,6 +32924,16 @@ async function cancelMyListing(listingId){
 //   • Must not be on vacation that date
 // Ranking: lower FTE-utilization first (= they "owe" more shifts under
 // fairness), tiebreak on least-recent swap to preserve rotation feel.
+// An IR shift or IR call (a: the row or a transfer snapshot, with its kind 'ir' / 'irc') about to go to physician p:
+// why it breaks "the workday follows the day group", or ''. out: what p gives in return (a call they hand over
+// or an IR shift they hand over does not count). The server makes these transfers and moves no day shift with a call.
+function _irTransferDayGroupWhy(p, a, out){
+  if(!p || !a) return '';
+  if(a.kind === 'irc') return _irCallDayGroupBlock(p, a.date, a.callType === 'weekend' ? 'weekend' : 'daily', a.irGroup, { fixed: true, out });
+  if(a.kind !== 'ir' || a.shift === 'Home') return '';
+  const why = _irDayGroupBlock(p, a.site, a.date, (S.irCalls||[]).filter(c => !(out && out.kind === 'irc' && c.physId === p.id && c.date === out.date && c.callType === out.callType)));
+  return why ? 'is ' + why : '';
+}
 function suggestSwapPartners(kind, shiftId, limit){
   if(!kind || !shiftId) return [];
   const lim = limit || 3;
@@ -32913,6 +32971,7 @@ function suggestSwapPartners(kind, shiftId, limit){
                   || (S.weekendCalls || []).some(w => w.physId === p.id && (w.satDate === date || w.sunDate === date))
                   || (S.holidays || []).some(h => h.physId === p.id && h.date === date);
     if(conflict) return;
+    if(_irTransferDayGroupWhy(p, Object.assign({}, sh, { kind }))) return;   // rs-v152: would work the day in the group they are on call for
     // Compute fairness score: lower forward-count = higher priority (they
     // "owe" more upcoming work).
     const fteShare = (p.drFte || 0) + (p.irFte || 0);
@@ -33935,6 +33994,7 @@ function addHoliday(){
   }
   if(!_holCanEditRows(dates.map(d=>({date:d, group:grp, notes})))) return;   // rs-v145: and their IR call record's month
   if(!_confirmBeforeStart(p,dates)) return;
+  if(!_holDayGroupAsk(p,dates,grp)) return;   // rs-v152: works at that group's site on a day the call covers
   // rs-v144 — the pool's slot for those days is already held by someone else: ask first (it used to add a
   // second holder without a word: two holders on the Holiday tab, one on the IR calendar). For IR a "day"
   // is its call slot (a Sat or Sun is the Fri→Mon record); a slot held through ANOTHER definition counts
@@ -34598,11 +34658,13 @@ function _aiExecuteTool(name, input) {
     }
     if((S.irShifts||[]).find(s=>s.physId===physId&&s.date===date))
       return { ok:false, error:`${p.last} already has an IR shift on ${date}.` };
+    // No site named: their primary one, or on call for another group a site of their own group (rs-v152)
+    const siteName = site || (_irDayGroupBlock(p, p.irSitePrim || '', date) ? _irPairedShiftSite(p, date) : '') || p.irSitePrim || '';
     if(!force && typeof _physBookingsOnDate === 'function'){
-      const _b = _physBookingsOnDate(physId, date);
-      if(_b.length) return { ok:false, error:`${p.last} already has on ${date}: ${_b.map(x=>x.kind).join(', ')}. One shift per day — remove it first, or retry with force:true.` };
+      // The call itself is a booking, so this refusal comes first: it names the day-group reason too.
+      const _b = _physBookingsOnDate(physId, date), _dg = shift === 'Home' ? '' : _irDayGroupBlock(p, siteName, date);
+      if(_b.length) return { ok:false, error:`${p.last} already has on ${date}: ${_b.map(x=>x.kind).join(', ')}. One shift per day — remove it first, or retry with force:true.${_dg ? ` ${p.last} is also ${_dg}: do not force ${siteName} unless the user asked for that site.` : ''}` };
     }
-    const siteName = site || p.irSitePrim || '';
     const _violations = _gatherManualRuleViolations(p, {
       physId, date, site:siteName, shift:shift||'1st', sub,
       kind:'ir-shift', shiftKey:'', ym:date.slice(0,7), irGroup:p.irGroup||'',
@@ -34730,6 +34792,7 @@ function _aiExecuteTool(name, input) {
     const changes = [];
     if(drFte!==undefined){ p.drFte=Math.max(0,Math.min(1,+drFte)); changes.push(`drFte=${p.drFte}`); }
     if(irFte!==undefined){ p.irFte=Math.max(0,Math.min(1,+irFte)); changes.push(`irFte=${p.irFte}`); }
+    const _grpWas = p.irGroup || '';
     if(irGroup!==undefined){ p.irGroup = irGroup==='none'?null:irGroup; changes.push(`irGroup=${p.irGroup||'(none)'}`); }
     // Call pools (rs-v136): ranked list of the OTHER IR groups; re-normalized when the primary group changes.
     if(Array.isArray(irCallPools) || (irGroup!==undefined && Array.isArray(p.irCallPools))){
@@ -34759,7 +34822,9 @@ function _aiExecuteTool(name, input) {
     }
     triggerSave();
     if(document.getElementById('page-physicians')?.classList.contains('on') && typeof renderPhysicians==='function') renderPhysicians();
-    return { ok:true, message:`Updated ${p.last}, ${p.first}: ${changes.join(', ')||'no changes'}.` };
+    // rs-v152: nothing moves by itself; shifts now at another group's site on their call days are named
+    const _dgN = (p.irGroup || '') !== _grpWas ? _irDayGroupRows({ ids:[p.id], pairedOnly:true }).rows.length : 0;
+    return { ok:true, message:`Updated ${p.last}, ${p.first}: ${changes.join(', ')||'no changes'}.${_dgN ? ` ${_dgN} future workday(s) on their call days are still with the other group; the IR Shift Builder page offers to move them.` : ''}` };
   }
 
   if(name === 'add_physician_site_rule'){
@@ -45017,6 +45082,7 @@ function _crossGroupSuggestions(slot, opts){
     }catch(_){}
     if((S.irShifts||[]).some(s => s.physId === p.id && s.date === slot.date)) return null;
     if((S.drShifts||[]).some(s => s.physId === p.id && s.date === slot.date && s.shift !== 'Home')) return null;
+    if(_irDayGroupBlock(p, slot.site, slot.date)) return null;   // rs-v152: on call for this group that day
     return { phys: p, score, reasons, drive };
   }).filter(Boolean);
   ranked.sort((a, b) => a.score - b.score);
@@ -45304,6 +45370,15 @@ function _gatherManualRuleViolations(p, ctx){
     if(!callDayRulesOk(p, ctx)) out.push(`call-day site rule requires a different site for this physician`);
   }
 
+  // rs-v152: the workday belongs to their own IR group, whatever group they are on call for that day.
+  if(ctx.kind === 'ir-shift' && ctx.shift !== 'Home'){
+    const dg = _irDayGroupBlock(p, ctx.site, ctx.date);
+    if(dg) out.push(`${p.last} is ${dg}`);
+  } else if(ctx.kind === 'ir-call' || ctx.kind === 'ir-weekend'){
+    const dg = _irCallDayGroupBlock(p, ctx.date, ctx.kind === 'ir-weekend' ? 'weekend' : 'daily', ctx.irGroup || '');
+    if(dg) out.push(`${p.last} ${dg}`);
+  }
+
   // Custom free-text rules — surface 'warn' and 'block' as violations so the
   // existing warn-and-confirm flow runs. 'info' rules are intentionally NOT
   // surfaced here; they're for AI-agent context only.
@@ -45580,6 +45655,7 @@ function explainPhysicianState(){
     if(!dayConditionSiteOk(p,st.name,date,'ir-shift')) reasons.push('day-of-week condition blocks');
     if(!sequenceOk(p,date,ym,st.name,'')) reasons.push('sequence rule blocks');
     if(!callDayRulesOk(p,ctx)) reasons.push(`callDayRulesOk blocks (rule wants different site)`);
+    { const dg = _irDayGroupBlock(p,st.name,date); if(dg) reasons.push(dg); }
     if(!tbRulesOk(p,ctx)) reasons.push('tbRulesOk blocks');
     if(!natLangRulesOk(ctx)) reasons.push('natLangRulesOk blocks');
     // Site-aware conference-participation check (same as what previewIRShiftAA uses)
@@ -45607,6 +45683,7 @@ function explainPhysicianState(){
     if(!dayConditionSiteOk(p,st.name,date,'ir-shift')) reasons.push('day-of-week condition blocks');
     if(!sequenceOk(p,date,ym,st.name,'')) reasons.push('sequence rule blocks');
     if(!callDayRulesOk(p,ctx)) reasons.push(`callDayRulesOk blocks (rule wants different site)`);
+    { const dg = _irDayGroupBlock(p,st.name,date); if(dg) reasons.push(dg); }
     if(!tbRulesOk(p,ctx)) reasons.push('tbRulesOk blocks');
     if(!natLangRulesOk(ctx)) reasons.push('natLangRulesOk blocks');
     if(_conferenceBlocksSlot(p.id, date, st.name)) reasons.push(`conference participation blocks this site`);
@@ -46810,7 +46887,7 @@ function _psMaySeeAll(){ return _isAdminOrSU() && _adminMfaOk(); }
 function _psIsOwn(physId){ return !!CU && CU.physId != null && CU.physId === physId; }
 // Notes as the reader should see them: without the marks the app's own tools write there (the builders, Vacation
 // Picking, the pick-sheet import), with what a person typed after them, and without why a colleague is away.
-const _PS_MARK = /^\s*(?:VP\|\S*|Imported history|Imported:.*?(?=\s\(sick cover|[;·\n]|$)|MCF \([^)]*\)|Auto-paired with IR call(?: \((?!sick)[^)]*\))?|Auto-lottery(?: \([^)]*\))?|Auto: IR unscheduled|Auto: cross-group IR fill \([^)]*\)|Auto \((?:with call|covering|must-be-at-site|site rule|sequence rule)[^)]*\)|(?:Auto home-fill|Auto-home|Auto|Quick assign|MCF)(?=\s*(?:$|[^\s\w])))[\s;·,:—–-]*/i;
+const _PS_MARK = /^\s*(?:VP\|\S*|Imported history|Imported:.*?(?=\s\(sick cover|[;·\n]|$)|MCF \([^)]*\)|Auto-paired with IR call(?: \((?!sick)[^)]*\))?|Auto-lottery(?: \([^)]*\))?|Auto: IR unscheduled|Auto: cross-group IR fill \([^)]*\)|(?:Auto-fill|Auto|Rebalanced|Reassigned by hand)(?: \((?:(?:with call|covering|must-be-at-site|site rule|sequence rule)[^)]*|on-call|(?:on-call |cross-group )?fill-in|cross-group|over-quota|Home→Proc)\))+|Reassigned by hand\b|(?:Auto home-fill|Auto-home|Auto-fill|Auto|Rebalanced|Quick assign|MCF)(?=\s*(?:$|[^\s\w])))[\s;·,:—–-]*/i;
 function _psNote(s){ return String(s || '').replace(_PS_MARK, '').replace(/\bsick cover for\b/gi, 'cover for').trim().replace(/^\(([^()]*)\)$/, '$1'); }
 
 /**
@@ -48881,6 +48958,356 @@ function _hasIRShiftOnDate(physId, date){
   return !!(S.irShifts||[]).find(s => s.physId===physId && s.date===date && s.shift!=='Home');
 }
 
+/* ─── THE WORKDAY FOLLOWS THE DAY GROUP (rs-v152) ───
+   A physician's regular workday (the IR procedure shift) belongs to their DAY group, p.irGroup. Call they hold
+   for ANOTHER group (call-FTE rows, "Also takes IR call for", holiday call) never puts them at that group's
+   sites on a weekday the call covers: the day of a weekday call, the Friday and the Monday of a Fri→Mon call.
+   _irDayGroupBlock is the one answer. The automatic paths obey it (paired shifts, both shift builders,
+   Day-Fill, Rebalance, the holiday mirror, suggestions), the manual ones ask with its text
+   (_gatherManualRuleViolations). A site one of their call-day rules requires ("on IR call → must be at X")
+   still wins. No call outside their own group, or no IR group of their own: always allowed, as before. */
+
+// The calls this physician holds for a group other than their own that cover `date`, a weekday.
+// calls: where to look (default: the per-date index). Straight after a call was added, pass S.irCalls.
+function _irOtherGroupCalls(p, date, calls){
+  const own = (p && p.irGroup) || '';
+  if(!own || !date) return [];
+  const held = (calls || _shiftsOnDate('irc', date)).filter(c => c && c.physId === p.id && c.irGroup && c.irGroup !== own
+    && (c.callType === 'weekend' ? (date >= c.date && date <= addDays(c.date, 3)) : c.date === date));
+  if(!held.length || !getIRGroups().includes(own)) return [];
+  const dow = parseDateLocal(date).getDay();
+  return (dow >= 1 && dow <= 5) ? held : [];
+}
+// May this physician work the day at this site, given the call they hold for another group?
+// '' = yes; otherwise the reason, in plain words.
+function _irDayGroupBlock(p, siteName, date, calls){
+  const held = siteName ? _irOtherGroupCalls(p, date, calls) : [];
+  if(!held.length) return '';
+  const site = (S.sites||[]).find(s => s && s.name === siteName), sg = site ? _irsaMixedSiteOwnerGroup(site) : '';
+  const c = sg && held.find(x => x.irGroup === sg);
+  if(!c || _irCallDaySites(p, held).some(s => _irSameSite(s, siteName))) return '';
+  return `on call for ${c.irGroup} that day, so the workday stays in their own group (${p.irGroup})`;
+}
+function _irSameSite(a, b){ const n = s => String(s || '').trim().toLowerCase(); return n(a) === n(b); }
+// The sites this physician's call-day rules require for a day shift while on the calls held (any-call rules,
+// weekday-call rules, weekend-call rules), the last rule first.
+function _irCallDaySites(p, held){
+  const on = t => held.some(c => (c.callType === 'weekend') === (t === 'ir-weekend'));
+  const out = [];
+  ((p && p.callDayRules) || []).forEach(r => {
+    if(!r || !r.requiredSite) return;
+    const ct = r.callType || 'any-call';
+    if(ct !== 'any-call' && !((ct === 'ir-call' || ct === 'ir-weekend') && on(ct))) return;
+    if((r.shift && r.shift !== '1st') || r.shiftKind === 'dr-shift') return;   // not about the IR day shift
+    out.unshift(r.requiredSite);
+  });
+  return out;
+}
+// The same rule from the call's side: may they be given this call for group g on days they already work?
+// Not while a day shift of theirs the call covers is at one of g's sites. A shift made only for a call is not
+// in the way while it can move to their own group with the call (_irOwnSiteFor, _irResitePaired).
+// opts.fixed: nothing moves with the call (the server's swaps and the marketplace); opts.out: what they give
+// in return (an IR shift they hand over does not count). '' = yes; otherwise the reason.
+function _irCallDayGroupBlock(p, date, kind, g, opts){
+  if(!p || !p.irGroup || !g || g === p.irGroup) return '';
+  const wk = kind === 'weekend', cand = [{ physId: p.id, date, callType: wk ? 'weekend' : 'daily', irGroup: g }];
+  const fixed = !!(opts && opts.fixed), out = opts && opts.out && opts.out.kind === 'ir' ? opts.out : null;
+  for(const d of (wk ? [date, addDays(date, 3)] : [date])){
+    const s = _shiftsOnDate('ir', d).find(x => x.physId === p.id && x.shift !== 'Home' && _irDayGroupBlock(p, x.site, d, cand)
+      && !(out && out.date === x.date && out.site === x.site && out.shift === x.shift)
+      && (fixed || !_irIsPairedShift(x) || !_irOwnSiteFor(p, x, cand)));
+    if(s) return `works at ${s.site} on ${d} (${g} call, but their day group is ${p.irGroup})`;
+  }
+  return '';
+}
+// Where a day shift at the site of a group they are on call for can go: a site of their own group their rules
+// allow. '' when there is none, when they have another shift that day, and for a past day or a locked month.
+// calls: the calls to judge by (default S.irCalls); a call about to be given is not on the schedule yet.
+function _irOwnSiteFor(p, s, calls){
+  if(s.date < _todayLocalISO() || isMonthLocked(s.date)) return '';
+  if(_irOtherShift(s)) return '';
+  return _irPairedShiftSite(p, s.date, '', calls);
+}
+// Another procedure shift of the same physician that day.
+function _irOtherShift(s){
+  return (S.irShifts||[]).find(x => x.id !== s.id && x.physId === s.physId && x.date === s.date && x.shift !== 'Home');
+}
+// A procedure shift placed by a builder, a fill or a call. One that went to another physician since (an approved
+// swap, the marketplace, sick cover), or that an admin took over by hand (_irUnpairNote), is not.
+function _irIsAutoShift(s){
+  const n = String((s && s.notes) || '');
+  return /^(Auto|MCF|Rebalanced)(?![a-z])/.test(n) && !/\[swap-approved\]|\[marketplace\]|\(traded from #|\(sick cover /.test(n);
+}
+// …made only for a weekday call: the IR builders' "Auto (with call)" and the manual and holiday paths'
+// "Auto-paired with IR call (…)". One an admin gave a note, a slot label or a subspecialty of its own is theirs.
+function _irIsPairedShift(s){ return _irIsAutoShift(s) && !s.slotLabel && !s.sub && /^(Auto \(with call\)|Auto-paired with IR call( \([\w-]+\))?)\s*$/.test(s.notes); }
+// The note of a shift an admin changed by hand: no call's shift any more, so it does not go or move with a call.
+// any: whatever made it (the admin kept it at the site of the group they are on call for). Their own text stays.
+function _irUnpairNote(notes, any){
+  if(!_irIsAutoShift({ notes }) || !(any || /^(Auto \(with call\)|Auto-paired with IR call)/.test(notes))) return notes;
+  return 'Reassigned by hand' + notes.replace(/^(Auto \(with call\)|Auto-paired with IR call( \([\w-]+\))?|Auto-fill|Auto|MCF|Rebalanced)( \(fill-in\))?/, '');
+}
+// The shifts made only for a weekday call whose physician holds no weekday call that day.
+// opts.keys: only these 'physId|date'; opts.gone: ids of calls about to go (they no longer count).
+function _irPairedLeft(opts){
+  const keys = opts && opts.keys, gone = opts && opts.gone, on = new Set();
+  (S.irCalls||[]).forEach(c => { if(c && c.callType !== 'weekend' && !(gone && gone.has(c.id))) on.add(c.physId + '|' + c.date); });
+  return (S.irShifts||[]).filter(s => { const k = s.physId + '|' + s.date; return (!keys || keys.has(k)) && !on.has(k) && _irIsPairedShift(s); });
+}
+// Weekday calls went from one physician to another. left: the shifts made only for them, with the old holders; got:
+// the shifts the new holders got. The ones that go: somebody new is at the same site that day, one for one.
+function _irHandedOver(left, got){
+  const at = got.map(s => s.date + '|' + s.site);
+  return left.filter(s => { const i = at.indexOf(s.date + '|' + s.site); if(i >= 0) at.splice(i, 1); return i >= 0; });
+}
+// The same, done: keys = the old holders ('physId|date'), today on. A shift nobody took over stays, so that no site
+// loses its physician: in their own group it is an ordinary workday from now on, elsewhere the IR Shift Builder
+// card lists it as left over. Returns how many went.
+function _irHandOverShifts(keys, got){
+  const left = _irPairedLeft({ keys }).filter(s => s.date >= _todayLocalISO()), ids = new Set(_irHandedOver(left, got).map(s => s.id));
+  left.forEach(s => { if(!ids.has(s.id) && (s.irGroup || '') === (_physById(s.physId)?.irGroup || '')) s.notes = 'Auto'; });
+  if(ids.size) S.irShifts = S.irShifts.filter(s => !ids.has(s.id));
+  return ids.size;
+}
+// A call for another group was just given to p: a shift made only for an earlier call, at that group's site,
+// moves to their own group (the calls are already in S.irCalls). Returns how many moved.
+function _irResitePaired(p, dates){
+  let n = 0;
+  (dates || []).forEach(d => (S.irShifts||[]).forEach(s => {
+    if(!p || s.physId !== p.id || s.date !== d || !_irIsPairedShift(s) || !_irDayGroupBlock(p, s.site, d, S.irCalls)) return;
+    const to = _irOwnSiteFor(p, s);
+    if(to){ _irPutDayShift(s, to, p.irGroup); n++; }
+  }));
+  return n;
+}
+// A call was edited, or given to someone else: the new holder gets a shift with it unless they already work that day
+// or are off, and the old one's goes when the new one is at the same site (_irHandOverShifts). A day before today
+// stays as it was worked. old: {physId, date, daily}; c: the call as it is now.
+// sick: the old holder is out sick. Their day shift stays listed for somebody to cover, and a colleague who is free
+// and may work there gets no other one: they can take it.
+function _irPairFollows(old, c, sick){
+  const p = _physById(c.physId), d = c.date;
+  let s = null;
+  if(c.callType === 'weekend') _irResiteTell(p, [d, addDays(d, 3)]);
+  else if(d >= _todayLocalISO() && !_awayDays(c.physId).has(d) && !isSoldBackDate(c.physId, d)
+    && !(sick && !_hasIRShiftOnDate(c.physId, d) && S.irShifts.some(x => x.physId === old.physId && x.date === d && x.shift !== 'Home' && !_irDayGroupBlock(p, x.site, d, S.irCalls))))
+    s = _ensureIRShiftForCall(c.physId, d, c.irGroup, '', 'reassigned', { resite: true });
+  return { gone: old.daily && !sick ? _irHandOverShifts(new Set([old.physId + '|' + old.date]), s ? [s] : []) : 0, added: s ? 1 : 0 };
+}
+// A call added or edited by hand: the same move as _irResitePaired, and the admin is told.
+function _irResiteTell(p, dates){
+  if(_irResitePaired(p, dates) && typeof _toast === 'function')
+    _toast(`${p.last}'s day shift from an earlier call moved to their own group (${p.irGroup}): the regular workday does not follow call for another group.`, 'info');
+}
+function _irPutDayShift(s, site, group){
+  if(s.site !== site){ s.site = site; s.sub = ''; if(s.slotLabel) s.slotLabel = ''; }   // the label and subspecialty were the old site's
+  s.irGroup = group;
+}
+// The IR shifts a rebalance or a fill takes off a physician because they are on call for that site's group, or because
+// a call's shift was counted under another group than theirs, as 'physId|date'. A shift lost for any other reason
+// (vacation, a rule, quota) is not among them.
+function _irDayGroupLost(rows){
+  return new Set(rows.filter(s => { const p = _physById(s.physId); return p && (_irDayGroupBlock(p, s.site, s.date) || (_irIsPairedShift(s) && (s.irGroup || '') !== (p.irGroup || ''))); }).map(s => s.physId + '|' + s.date));
+}
+// A shift somebody put by hand at the site of the group they are on call for (asked, answered yes): the rebalance and
+// the fill of day shifts leave it there, as the IR Shift Builder card does.
+function _irHandKept(s){ return s.shift !== 'Home' && !_irIsAutoShift(s) && !!_irDayGroupBlock(_physById(s.physId), s.site, s.date); }
+// Each of these, after the change: still on weekday call for another group with no shift left, they get one at
+// their own site, unless they are off that day. Returns how many.
+function _irKeepCallDayShifts(keys){
+  let n = 0;
+  keys.forEach(k => {
+    const i = k.indexOf('|'), p = _physById(+k.slice(0, i)), d = k.slice(i + 1);
+    if(!p || _awayDays(p.id).has(d) || isSoldBackDate(p.id, d)) return;
+    const c = _irOtherGroupCalls(p, d, S.irCalls).find(x => x.callType !== 'weekend');
+    if(c && _ensureIRShiftForCall(p.id, d, c.irGroup, '', 'rebalance')) n++;
+  });
+  return n;
+}
+// How many day slots (IR Slots page) have a physician in the IR shifts `was` and nobody in `now`.
+function _irSlotsOpened(was, now){
+  const count = list => { const m = {}; list.forEach(s => { if((s.shift || '1st') === '1st'){ const k = s.date + '|' + s.site; m[k] = (m[k] || 0) + 1; } }); return m; };
+  const a = count(was), b = count(now);
+  return Object.keys(a).reduce((n, k) => {
+    const need = (S.irShiftSlots||{})[`${k.slice(11)}|${parseDateLocal(k.slice(0, 10)).getDay()}|1st`] || 0;
+    return n + Math.max(0, Math.min(a[k], need) - (b[k] || 0));
+  }, 0);
+}
+// The same for a Rebalance of calls, before it is applied (every row ticked): a shift made only for an earlier call, at
+// the site of the group their new call is for, moves to their own group (_irResitePaired). Reads only.
+function _irrCallSlotsOpened(rows){
+  const to = new Map(), got = [], today = _todayLocalISO(), at = new Set();
+  rows.forEach(a => {
+    const p = _physById(a.physId), wk = a.callType === 'weekend', call = [{ physId: a.physId, date: a.date, callType: a.callType, irGroup: a.irGroup }];
+    if(!wk) at.add(a.physId + '|' + a.date);
+    if(!p) return;
+    const other = _irOtherGroupCalls(p, a.date, call).length;
+    if(!wk && !_hasIRShiftOnDate(p.id, a.date)) got.push({ date: a.date, site: other ? _irPairedShiftSite(p, a.date, '', call)
+      : p.irSitePrim || S.sites.find(s => p.irGroup && s.irGroup === p.irGroup)?.name || '' });   // as applyIRRebalance pairs it
+    else if(other) (wk ? [a.date, addDays(a.date, 3)] : [a.date]).forEach(d => _shiftsOnDate('ir', d).forEach(s => {
+      const site = s.physId === p.id && _irIsPairedShift(s) && _irDayGroupBlock(p, s.site, d, call) && _irOwnSiteFor(p, s, call);
+      if(site) to.set(s.id, site);
+    }));
+  });
+  if(!to.size) return 0;
+  const moved = rows.filter(a => a.isSwap && a.callType !== 'weekend' && a.date >= today && !at.has(a.origPhysId + '|' + a.date)), was = new Set(moved.map(a => `${a.origPhysId}|${a.date}|${a.irGroup}`));
+  const gone = new Set(_irHandedOver(_irPairedLeft({ keys: new Set(moved.map(a => a.origPhysId + '|' + a.date)),
+    gone: new Set((S.irCalls||[]).filter(c => c.callType !== 'weekend' && was.has(`${c.physId}|${c.date}|${c.irGroup}`)).map(c => c.id)) }), got).map(s => s.id));
+  return _irSlotsOpened(S.irShifts, S.irShifts.filter(s => !gone.has(s.id)).map(s => to.has(s.id) ? { date: s.date, shift: s.shift, site: to.get(s.id) } : s).concat(got));
+}
+
+// Future workdays (today on) that break the rule and were placed automatically, with the site each would move to:
+//   rows   [{s, p, to, call}]  at the site of a group they are on call for that day (call = that group), or a
+//                              call's shift at their own group's site but counted under another group (call = '')
+//   stay   the same, not movable: no site of their own group their rules allow, or another shift that day
+//   locked how many are in locked months; hand: how many somebody placed there by hand (left alone)
+// opts.ids: only these physicians; opts.pairedOnly: only shifts made for a call. Reads only.
+function _irDayGroupRows(opts){
+  const ids = opts && opts.ids ? new Set(opts.ids) : null, today = _todayLocalISO(), live = getIRGroups();
+  const out = { rows: [], stay: [], locked: 0, hand: 0 };
+  (S.irShifts||[]).forEach(s => {
+    if(!s || !s.date || s.date < today || s.shift === 'Home' || (ids && !ids.has(s.physId))) return;
+    const p = _physById(s.physId);
+    if(!p || !live.includes(p.irGroup)) return;
+    const paired = _irIsPairedShift(s), off = !!_irDayGroupBlock(p, s.site, s.date);
+    if(off){
+      if(!paired && opts && opts.pairedOnly) return;
+      if(!_irIsAutoShift(s)){ out.hand++; return; }
+    } else {
+      const site = paired && (s.irGroup || '') !== p.irGroup && (S.sites||[]).find(x => x && x.name === s.site);
+      if(!site || (site.irGroup !== 'Both' && _irsaMixedSiteOwnerGroup(site) !== p.irGroup)) return;
+    }
+    if(isMonthLocked(s.date)){ out.locked++; return; }
+    const to = off ? _irOwnSiteFor(p, s) : s.site;
+    (to ? out.rows : out.stay).push({ s, p, to, call: off ? _irOtherGroupCalls(p, s.date).map(c => c.irGroup).join(', ') : '' });
+  });
+  out.rows.sort((a, b) => a.s.date < b.s.date ? -1 : a.s.date > b.s.date ? 1 : a.s.id - b.s.id);
+  return out;
+}
+// Future shifts made for a weekday call that has since been removed: {rows: [shift], locked}. Reads only.
+// A call that went to a colleague in an approved swap or through the marketplace was not removed: the shift of
+// whoever gave it away is a workday nobody gave away, so it is left out (that day, a group they take call in).
+function _irLeftoverRows(){
+  const today = _todayLocalISO(), given = (S.irCalls||[]).filter(c => c && c.callType !== 'weekend' && /\[swap-approved\]|\[marketplace\]/.test(c.notes || ''));
+  const gave = s => given.some(c => c.date === s.date && (c.irGroup === s.irGroup || _physTakesCallIn(_physById(s.physId), c.irGroup)));
+  const all = _irPairedLeft().filter(s => s.date >= today && !gave(s));
+  const rows = all.filter(s => !isMonthLocked(s.date));
+  return { rows, locked: all.length - rows.length };
+}
+// What a preview listed, as one text: a list is applied only while it is still exactly what was shown.
+const _dgSig = rows => rows.map(r => { const s = r.s || r; return [s.id, s.physId, s.date, s.site, s.irGroup || '', r.to || ''].join(':'); }).sort().join('|');
+let _dgBusy = false, _dgOpen = {}, _dgShown = {};
+
+// kind 'move' (_irDayGroupRows) or 'remove' (_irLeftoverRows): apply the list whose text is `sig`. Backup first,
+// then one Undo step. Returns how many shifts changed.
+async function _irDayGroupApply(kind, sig, opts){
+  if(_dgBusy || !_adminOnly(kind === 'move' ? 'move IR shifts' : 'remove IR shifts')) return 0;
+  _dgBusy = true;
+  try{
+    if(typeof _snapshotBeforeBulk === 'function'){ try{ await _snapshotBeforeBulk('ir-day-group-' + kind); }catch(_){} }
+    const rows = (kind === 'move' ? _irDayGroupRows(opts) : _irLeftoverRows()).rows;   // read again: the backup took a moment
+    if(!rows.length || _dgSig(rows) !== sig){
+      _renderDayGroupCard();
+      if(typeof _toast === 'function') _toast('Nothing was changed: the schedule changed since this list was made. Look at the list again.', 'warn');
+      return 0;
+    }
+    if(!_canEditScheduleRows(rows.map(r => r.s || r))) return 0;
+    const off = rows.filter(r => r.call).length, mis = rows.length - off;
+    const undo = _holUndoBegin(kind === 'move' ? 'workdays moved' : 'left-over day shifts removed');
+    if(kind === 'move') rows.forEach(r => _irPutDayShift(r.s, r.to, r.p.irGroup));
+    else { const ids = new Set(rows.map(s => s.id)); S.irShifts = S.irShifts.filter(s => !ids.has(s.id)); }
+    if(typeof _audit === 'function') _audit(kind === 'move' ? 'irShift.dayGroupMove' : 'irShift.leftoverRemove',
+      { count: rows.length, from: rows.map(r => (r.s || r).date).sort()[0], to: rows.map(r => (r.s || r).date).sort().pop(), physIds: [...new Set(rows.map(r => (r.s || r).physId))] });
+    triggerSave();
+    _holUndoEnd(undo);
+    _dgOpen = {};
+    _afterMutation();
+    _toastUndoStep(kind === 'move' ? [off && `${_dgN(off, 'workday')} moved to the physician's own group`, mis && `${_dgN(mis, 'day shift')} now counted under the physician's own group`].filter(Boolean).join(', ') + '.'
+      : `${_dgN(rows.length, 'day shift')} removed.`, undo);
+    return rows.length;
+  } finally { _dgBusy = false; }
+}
+const _dgN = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
+// The result of a bulk change, with an Undo button for that one step (entry: from _holUndoBegin). The ⋯ menu has Undo
+// too, but not on a phone. Once something else changed it is no longer the last step, so the button says so.
+function _toastUndoStep(msg, entry){
+  if(!entry){ _toast(msg, 'ok'); return; }
+  _toastAction(`${msg} Undo is also in the ⋯ menu; later, Settings → Backups.`, 'Undo', () => {
+    if(_undoStack[_undoStack.length - 1] === entry) undoLastEdit();
+    else _toast('Not undone: something else changed since. Use Undo in the ⋯ menu step by step, or Settings → Backups.', 'warn');
+  }, 'ok');
+}
+
+// IR Shift Builder page: what is already on the schedule and does not fit the rule. Shown only when there is
+// something to show; drawing it changes nothing, each button is the owner's click.
+function _renderDayGroupCard(){
+  const el = document.getElementById('irs-daygroup'); if(!el) return;
+  const a = _isAdminOrSU() ? _irDayGroupRows() : { rows: [], stay: [] }, b = _isAdminOrSU() ? _irLeftoverRows() : { rows: [] };
+  const nA = a.rows.length + a.stay.length;
+  if(!nA && !b.rows.length){ if(el.innerHTML) el.innerHTML = ''; _dgShown = {}; return; }
+  _dgShown = { move: _dgSig(a.rows), remove: _dgSig(b.rows) };
+  const off = a.rows.filter(r => r.call).concat(a.stay).length, mis = nA - off;
+  const locked = n => n ? ` ${n} more ${n === 1 ? 'is' : 'are'} in a locked month and ${n === 1 ? 'stays' : 'stay'}.` : '';
+  const btn = (k, n, verb, cls) => _dgOpen[k]
+    ? `${n ? `<button class="${cls} bsm" id="irs-dg-${k}" onclick="_irDayGroupApply('${k}',_dgShown.${k})">${verb} ${n}</button> ` : ''}<button class="bt bsm" onclick="_dgToggle('${k}')">Close</button>`
+    : `<button class="bt bsm" id="irs-dg-${k}-show" onclick="_dgToggle('${k}')">Preview</button>`;
+  let html = '<div class="card mb12"><div class="card-title">Day shifts to check</div>';
+  if(nA){
+    html += `<div id="irs-dg-a" style="font-size:12px;line-height:1.5">
+      ${off ? `<strong>${_dgN(off, 'workday')} ${off === 1 ? 'is' : 'are'} at another group's site on days the physician is on call there.</strong> ` : ''}${mis ? `<strong>${_dgN(mis, 'day shift')} made for a call ${mis === 1 ? 'is' : 'are'} at the physician's own group's site but counted under another group.</strong> ` : ''}
+      The regular workday belongs to the physician's own IR group, whatever group they are on call for.${off ? ' Moving leaves the slot at the other site open.' : ''}${a.hand ? ` ${a.hand} more ${a.hand === 1 ? 'was' : 'were'} placed by hand and ${a.hand === 1 ? 'stays' : 'stay'}.` : ''}${locked(a.locked)}</div>`;
+    if(_dgOpen.move) html += `<div class="scroll-x" style="max-height:320px;overflow-y:auto;margin-top:8px"><table class="fs-xs" id="irs-dg-a-tbl"><thead><tr><th>Date</th><th>Physician</th><th>Day group</th><th>On call for</th><th>Now at</th><th>Would move to</th></tr></thead><tbody>
+      ${a.rows.concat(a.stay).map(r => `<tr><td>${escHtml(DOW_NAMES[parseDateLocal(r.s.date).getDay()])} ${escHtml(r.s.date)}</td><td class="fw6">${pnameHtml(r.p.id)}</td><td>${escHtml(r.p.irGroup)}</td><td>${escHtml(r.call || '—')}</td>
+        <td>${escHtml(r.s.site || '—')}${r.call ? '' : ` (counted under ${escHtml(r.s.irGroup || 'no group')})`}</td><td>${r.to ? escHtml(r.to) + (r.call ? '' : ` (counted under ${escHtml(r.p.irGroup)})`) : `<span class="txt3">stays: ${_irOtherShift(r.s) ? `also works at ${escHtml(_irOtherShift(r.s).site || 'another site')} that day` : `no ${escHtml(r.p.irGroup)} site their rules allow`}</span>`}</td></tr>`).join('')}
+      </tbody></table></div>`;
+    html += `<div class="mt8">${btn('move', a.rows.length, mis ? 'Correct' : 'Move', 'bp')}</div>`;
+  }
+  if(b.rows.length){
+    // How much of the schedule these are: per group and year, from today on.
+    const today = _todayLocalISO(), key = s => `${s.irGroup || 'ungrouped'}|${s.date.slice(0, 4)}`, all = {}, left = {}, byP = {};
+    (S.irShifts||[]).forEach(s => { if(s.date >= today && s.shift !== 'Home') all[key(s)] = (all[key(s)] || 0) + 1; });
+    b.rows.forEach(s => { left[key(s)] = (left[key(s)] || 0) + 1; const m = byP[s.physId] = byP[s.physId] || {}; m[s.date.slice(0, 7)] = (m[s.date.slice(0, 7)] || 0) + 1; });
+    const inA = new Set(a.rows.concat(a.stay).map(r => r.s.id)), both = b.rows.filter(s => inA.has(s.id)).length;
+    const share = Object.keys(left).sort().map(k => { const [g, y] = k.split('|'); return `${left[k]} of the ${all[k]} ${g} day shifts in ${y} (${Math.round(left[k] / all[k] * 100)}%)`; }).join(', ');
+    html += `<div id="irs-dg-b" style="font-size:12px;line-height:1.5${nA ? ';margin-top:14px;padding-top:12px;border-top:1px solid var(--bdr)' : ''}">
+      <strong>${_dgN(b.rows.length, 'day shift')} ${b.rows.length === 1 ? 'was' : 'were'} created for a call that has since been removed.</strong>
+      Removing them leaves those slots open for the shift builder to fill. They are ${escHtml(share)} from today on, so you may prefer to keep them.${both ? ` ${both} of them ${both === 1 ? 'is' : 'are'} in the list above too: removing deletes ${both === 1 ? 'it' : 'those'} as well.` : ''}${locked(b.locked)}</div>`;
+    if(_dgOpen.remove) html += `<div class="scroll-x" style="max-height:320px;overflow-y:auto;margin-top:8px"><table class="fs-xs" id="irs-dg-b-tbl"><thead><tr><th>Physician</th><th>Shifts</th><th>By month</th></tr></thead><tbody>
+      ${Object.keys(byP).sort((x, y) => pname(+x).localeCompare(pname(+y))).map(id => `<tr><td class="fw6">${pnameHtml(+id)}</td><td class="tac">${Object.values(byP[id]).reduce((n, v) => n + v, 0)}</td><td style="white-space:normal">${Object.keys(byP[id]).sort().map(m => `<span>${escHtml(m)}: ${byP[id][m]}</span>`).join(' · ')}</td></tr>`).join('')}
+      </tbody></table></div>`;
+    html += `<div class="mt8">${btn('remove', b.rows.length, 'Remove', 'br')}</div>`;
+  }
+  el.innerHTML = html + '</div>';
+}
+function _dgToggle(kind){ _dgOpen[kind] = !_dgOpen[kind]; _renderDayGroupCard(); }
+
+// Physicians whose IR group just changed (Physicians → Save, the bulk import): nothing moves by itself. If
+// workdays made for their calls are now with another group, say how many and offer to move them.
+async function _irOfferDayGroupMove(ids){
+  if(!ids.length) return 0;
+  const opts = { ids, pairedOnly: true }, f = _irDayGroupRows(opts), n = f.rows.length, who = [...new Set(f.rows.map(r => pname(r.p.id)))];
+  const rest = f.stay.length + f.locked, why = 'a locked month, another shift that day, or no site of the new group their rules allow';
+  // Their other shifts from today on at another group's site (the builder's, by hand, left from a removed call) stay
+  const today = _todayLocalISO(), other = (S.irShifts||[]).filter(s => {
+    if(!ids.includes(s.physId) || s.date < today || s.shift === 'Home') return false;
+    const p = _physById(s.physId), site = (S.sites||[]).find(x => x && x.name === s.site), g = site ? _irsaMixedSiteOwnerGroup(site) : '';
+    return g && g !== 'Both' && getIRGroups().includes(p.irGroup) && g !== p.irGroup && !(_irIsPairedShift(s) && _irDayGroupBlock(p, s.site, s.date));
+  }).length;
+  const others = other ? `${_dgN(other, n || rest ? 'other future day shift' : 'future day shift')} of ${ids.length === 1 ? pname(ids[0]) : 'these physicians'} at another group's sites ${other === 1 ? 'stays' : 'stay'} as ${other === 1 ? 'it is' : 'they are'}: change ${other === 1 ? 'it' : 'them'} on the IR Shift Builder page.` : '';
+  if(!n){
+    const txt = [rest ? `${_dgN(rest, 'future workday')} made for IR calls ${rest === 1 ? 'stays' : 'stay'} with the group ${ids.length === 1 ? pname(ids[0]) : 'these physicians'} left (${why}).` : '', others].filter(Boolean).join(' ');
+    if(txt && typeof _toast === 'function') _toast(txt, 'warn');
+    return 0;
+  }
+  const ok = await _rsConfirm({
+    title: `Move ${_dgN(n, 'workday')} to the new group?`,
+    bodyHtml: `${escHtml(who.slice(0, 6).join(', '))}${who.length > 6 ? ` and ${who.length - 6} more` : ''}: ${_dgN(n, 'future workday')} made for their IR calls ${n === 1 ? 'is' : 'are'} still with the group they left. The call stays as it is; the regular workday belongs to their own IR group.`
+      + `${rest ? ` ${rest} more ${rest === 1 ? 'stays' : 'stay'} (${why}).` : ''}${others ? `<br><br>${escHtml(others)}` : ''}<br><br><span style="color:var(--rs-ink-3)">Leave them, and the IR Shift Builder page still offers the move later.</span>`,
+    confirmLabel: 'Move', cancelLabel: 'Leave them',
+  });
+  return ok ? _irDayGroupApply('move', _dgSig(f.rows), opts) : 0;
+}
+
 // The site of the procedure shift that goes with a weekday IR call (rs-v144) — ONE choice for every path
 // that pairs a shift with a call: the IR Call Builder's Apply (applyIRAA, which this was factored out of),
 // the holiday mirror (_syncHolidayToIRCall), the week grid and the Add IR Call form (_ensureIRShiftForCall).
@@ -48888,12 +49315,16 @@ function _hasIRShiftOnDate(physId, date){
 // rule first, as before), an explicit site of the call, their primary site, then every site of their OWN
 // group (call pools: also when the call covers another pool). The first one that passes their call-day
 // rules, site rules, day conditions, sequence rules, natural-language rules and conference rules wins.
+// rs-v152: on call for another group, a site of that group is not a candidate (_irDayGroupBlock): not the
+// call's, not their primary one. Then their anchor site and the own-group sites open to them come first.
 // Returns '' when none passes. The call must already be in S.irCalls: callDayRulesOk reads it. Reads only.
-function _irPairedShiftSite(p, date, callSite){
+// calls: a call for another group about to be given, instead of S.irCalls (_irCallDayGroupBlock).
+function _irPairedShiftSite(p, date, callSite, calls){
   if(!p || !date) return '';
   const ownG = p.irGroup || '';
-  const required = [];
-  (p.callDayRules||[]).forEach(r => {
+  const other = _irOtherGroupCalls(p, date, calls || S.irCalls);
+  const required = other.length ? _irCallDaySites(p, other) : [];
+  if(!other.length) (p.callDayRules||[]).forEach(r => {
     if(!r || !r.requiredSite) return;
     const ct = r.callType || 'any-call';
     if(ct !== 'any-call' && ct !== 'ir-call') return;   // a weekday IR call
@@ -48905,9 +49336,16 @@ function _irPairedShiftSite(p, date, callSite){
   required.forEach(push);
   push(callSite || '');
   push(p.irSitePrim || '');
-  (S.sites||[]).forEach(s => { if(ownG && (s.irGroup === ownG || s.irGroup === 'Both')) push(s.name); });
+  const mine = (S.sites||[]).filter(s => ownG && (s.irGroup === ownG || s.irGroup === 'Both'));
+  if(other.length){
+    if(mine.some(s => s.name === p.anchorSite)) push(p.anchorSite);
+    mine.filter(s => _irSiteOpenTo(p, s)).forEach(s => push(s.name));
+  }
+  mine.forEach(s => push(s.name));
   const ym = date.slice(0,7);
   for(const siteName of cands){
+    if(other.length && _irDayGroupBlock(p, siteName, date, other)) continue;   // the workday stays in their own group
+    if(calls && required.some(r => !_irSameSite(r, siteName))) continue;       // callDayRulesOk does not see a call not given yet
     const ctx = { physId: p.id, date, site: siteName, shift: '1st', kind: 'ir-shift', irGroup: ownG, shiftKey: 's1', ym, sub: '' };
     if(!callDayRulesOk(p, ctx)) continue;                              // direction 1: the required site when on call
     if(!irSiteRuleOk(p, siteName, date)) continue;                     // their site rule allows an IR shift there
@@ -48920,6 +49358,13 @@ function _irPairedShiftSite(p, date, callSite){
   return '';
 }
 
+// Is the site open to this physician for an IR day shift: its anchor / fill-in roster, else their allowed sites
+// (the checks of _irsaEligibleForSlot, for a site rather than a slot).
+function _irSiteOpenTo(p, site){
+  const roster = [].concat(site.irAnchors || [], site.irFillins || []), allowed = Array.isArray(p.allowedSites) ? p.allowedSites : [];
+  return roster.length ? roster.includes(p.id) : (!allowed.length || allowed.includes(site.name));
+}
+
 // Auto-pair an IR daily call with a matching IR daily shift.
 // Policy: a physician on daily call MUST also be on a procedure
 // shift that day — they're scheduled to BE at the hospital for
@@ -48929,9 +49374,14 @@ function _irPairedShiftSite(p, date, callSite){
 // → any site in the call's irGroup → 'At Home / Remote' fallback.
 // Returns the new shift record (or null if one already existed).
 // opts.quiet: a skipped pairing is not audited (the holiday mirror re-checks a call it placed before).
+// opts.resite: a hand-added call for another group moves a shift made for an earlier call to their own
+// group's site (_irResitePaired). Never from the holiday mirror, which also runs on load.
 function _ensureIRShiftForCall(physId, date, irGroup, callSite, noteSuffix, opts){
   if(!physId || !date) return null;
-  if(_hasIRShiftOnDate(physId, date)) return null; // already paired
+  if(_hasIRShiftOnDate(physId, date)){     // already paired
+    if(opts && opts.resite) _irResiteTell(_physById(physId), [date]);
+    return null;
+  }
   // Don't auto-create an IR procedure shift if the physician is
   // already committed to an in-person DR shift or a weekend call
   // that day — that double-books them (one-shift-per-day rule). The
@@ -48957,10 +49407,14 @@ function _ensureIRShiftForCall(physId, date, irGroup, callSite, noteSuffix, opts
   // at CHN. When no site passes the rules the old choice stands (a daily call always has its shift).
   let _ruled = '';
   try{ _ruled = p ? _irPairedShiftSite(p, date, callSite) : ''; }catch(_){ _ruled = ''; }
+  // rs-v152: …but never a site of another group they are on call for that day (_irDayGroupBlock).
+  const _dayOk = s => (s && !_irDayGroupBlock(p, s, date, S.irCalls)) ? s : '';
+  const _own = ownGrp ? S.sites.filter(s => s.irGroup === ownGrp) : [];
   const resolvedSite = _ruled
-    || callSite
-    || (p && p.irSitePrim)
-    || (ownGrp ? S.sites.find(s => s.irGroup === ownGrp)?.name : '')
+    || _dayOk(callSite)
+    || _dayOk(p && p.irSitePrim)
+    || (p && _irOtherGroupCalls(p, date, S.irCalls).length && _own.find(s => _irSiteOpenTo(p, s))?.name)
+    || _own[0]?.name
     || 'At Home / Remote';
   const newShift = {
     id: S.nextId++,
@@ -49171,6 +49625,7 @@ function _findCrossGroupIRShortages(p, date){
     const shortage = _unfilledIRShiftSlots(s.name, date);
     if(shortage <= 0) return;
     if(!irSiteRuleOk(p, s.name, date)) return; // physician's site rules block this site
+    if(_irDayGroupBlock(p, s.name, date)) return; // on call for that group that day: the workday stays in their own group
     out.push({site: s.name, group: s.irGroup, shortage});
   });
   out.sort((a, b) => b.shortage - a.shortage);
@@ -49377,7 +49832,7 @@ function addIRCallFromGrid(sel,date,callType,group){
   // remember to manually add the procedure shift afterward and often
   // forgot, leaving the physician on call but unscheduled to work.
   if(callType === 'daily'){
-    _ensureIRShiftForCall(physId, date, group, '', 'week-builder');
+    _ensureIRShiftForCall(physId, date, group, '', 'week-builder', {resite:true});
   }
   sel.value='';
   triggerSave();
@@ -49426,6 +49881,7 @@ function addIRWeekend(group,fridayDate){
     }
   }
   S.irCalls.push({id:S.nextId++,physId,date:fridayDate,callType:'weekend',irGroup:group,site,notes:''});
+  _irResiteTell(p,[fridayDate,addDays(fridayDate,3)]);
   triggerSave();
   _afterMutation(); // draws the week grid (it was also drawn here first, so twice per add)
 }
@@ -49511,8 +49967,8 @@ function addIRCallManual(){
   // IR procedures by default — admins who want them can add manually.
   let _autoPairedShift = null;
   if(callType === 'daily'){
-    _autoPairedShift = _ensureIRShiftForCall(physId, date, irGroup, callSite, 'manual-add');
-  }
+    _autoPairedShift = _ensureIRShiftForCall(physId, date, irGroup, callSite, 'manual-add', {resite:true});
+  } else _irResiteTell(p, [date, addDays(date, 3)]);
   if(typeof _audit==='function') _audit('irCall.add', {
     id:_newId, physId, date, callType, irGroup, site:callSite,
     autoPairedShiftId: _autoPairedShift?.id || null,
@@ -49538,17 +49994,15 @@ function removeIRCall(id){
   // flagged this function as the odd one out (no confirm, no undo).
   const snapshot = {...ic};
   // Also snapshot + remove any auto-paired IR daily shift created when
-  // this call was added (rs-v82). Identify by the notes prefix the
-  // _ensureIRShiftForCall helper stamps. Stored on the snapshot so
-  // the undo path can resurrect it together with the call.
+  // this call was added (rs-v82), by the notes prefix the
+  // _ensureIRShiftForCall helper stamps. rs-v152: not for a day before
+  // today, nor while they hold another weekday call that day
+  // (_irPairedLeft). The IR builders' "Auto (with call)" stays: their day
+  // slot would be empty. Stored on the snapshot so the undo path can
+  // resurrect it together with the call.
   let pairedSnapshot = null;
-  if(ic.callType === 'daily'){
-    pairedSnapshot = (S.irShifts || []).find(s =>
-      s.physId === ic.physId &&
-      s.date === ic.date &&
-      typeof s.notes === 'string' &&
-      s.notes.startsWith('Auto-paired with IR call')
-    ) || null;
+  if(ic.callType === 'daily' && ic.date >= _todayLocalISO()){
+    pairedSnapshot = _irPairedLeft({ keys: new Set([ic.physId + '|' + ic.date]), gone: new Set([id]) }).find(s => s.notes.startsWith('Auto-paired')) || null;
     if(pairedSnapshot){
       S.irShifts = S.irShifts.filter(s => s.id !== pairedSnapshot.id);
     }
@@ -49562,7 +50016,7 @@ function removeIRCall(id){
   _afterMutation();
   if(typeof _toastUndoDelete === 'function'){
     _toastUndoDelete(
-      `IR call removed — ${pname(ic.physId)} · ${ic.date}`,
+      `IR call removed — ${pname(ic.physId)} · ${ic.date}${pairedSnapshot ? ', with the day shift added for it' : ''}`,
       () => {
         S.irCalls = [...(S.irCalls||[]), snapshot];
         if(pairedSnapshot){
@@ -49648,6 +50102,11 @@ function saveEditIRCall(id){
       if(!confirm(msg)) return;
     }
   }
+  // rs-v152: the call's new physician or day gets a day shift too, and the old one's goes if it is at the same site
+  // (_irPairFollows). One Undo step.
+  const _old = { physId: ic.physId, date: ic.date, daily: ic.callType !== 'weekend' };
+  const _moved = newPid !== _old.physId || newDate !== _old.date || newType !== ic.callType;
+  const _undo = _moved ? _holUndoBegin('IR call edited') : null;
   ic.physId   = newPid;
   ic.date     = newDate;
   ic.callType = newType;
@@ -49656,8 +50115,12 @@ function saveEditIRCall(id){
   ic.notes    = notesEl?.value || '';
   ic.notes    = _irCoverNoteSync(ic);     // call pools: "(covering <pool>)" only while it is cover (rs-v136)
   _editingIRCallId = null;
+  const _follow = _moved ? _irPairFollows(_old, ic) : null;
   triggerSave();
+  _holUndoEnd(_undo);
   _afterMutation();
+  if(_follow && (_follow.gone || _follow.added) && typeof _toast === 'function')
+    _toast(_follow.gone ? 'Saved. The day shift made for this call moved with it.' : `Saved. ${pname(newPid)} got a day shift with the call.`, 'ok');
 }
 
 function renderIRList(){
@@ -50020,6 +50483,10 @@ function previewIRAA(){
     // Call-day-site rule (direction 2) — if physician has an EXISTING day
     // shift on any date in the span at the wrong site, block.
     if(!callDayRulesOk(p, nlCtx)) return 'call-day site rule (day shift at wrong site)';
+    // Call for another group (rs-v152) — not on a day they already work at that group's site:
+    // the workday belongs to their own group (_irDayGroupBlock).
+    const dayGroup = _irCallDayGroupBlock(p, date, kind, g);
+    if(dayGroup) return dayGroup;
     // Adjacency — HARD. Never back-to-back.
     if(!skipAdjacency){
       const adj = isWkd ? adjacencyReasonWeekend(p.id, date) : adjacencyReasonDaily(p.id, date);
@@ -50806,7 +51273,7 @@ function previewIRAA(){
         ${gaps.map(g=>escHtml(g)).join('<br>')}
       </div>
       <div style="margin-top:6px;font-size:11px;color:var(--txt3)">
-        Reason codes per physician: <strong>at fair share</strong> (already holds their share of this period), <strong>at Settings maximum</strong> (yearly maximum \u00d7 FTE \u00d7 part of year on staff; \u201cfor this point in the year\u201d when only part of the year is being built), <strong>vacation</strong>, <strong>not started yet</strong> (before their start date), <strong>sold-back</strong>, <strong>blackout</strong> (IR call blackout), <strong>2nd/3rd DR shift</strong>, <strong>already on IR this date</strong>, <strong>nearby weekend call</strong>, <strong>adjacent call</strong>, <strong>day condition</strong>, <strong>sequence rule</strong>, <strong>natural-language rule</strong>.
+        Reason codes per physician: <strong>at fair share</strong> (already holds their share of this period), <strong>at Settings maximum</strong> (yearly maximum \u00d7 FTE \u00d7 part of year on staff; \u201cfor this point in the year\u201d when only part of the year is being built), <strong>vacation</strong>, <strong>not started yet</strong> (before their start date), <strong>sold-back</strong>, <strong>blackout</strong> (IR call blackout), <strong>2nd/3rd DR shift</strong>, <strong>already on IR this date</strong>, <strong>nearby weekend call</strong>, <strong>adjacent call</strong>, <strong>day condition</strong>, <strong>sequence rule</strong>, <strong>natural-language rule</strong>, <strong>works at \u2026</strong> (already works that day at a site of the group the call is for; their workday belongs to their own group).
       </div>
     </div>`;
   }
@@ -50834,8 +51301,8 @@ function applyIRAA(){
   const toApply=[...S.iraPreview];
   S.iraPreview=[];
   let procShiftsAdded=0;
-  let procShiftsSkipped=0;
-  const skippedLog=[];
+  let procShiftsSkipped=0, procShiftsMoved=0;
+  const skippedLog=[], _was=S.irShifts.map(s=>({date:s.date,site:s.site,shift:s.shift}));   // the day shifts as they are now
   toApply.forEach(a=>{
     S.irCalls.push({id:S.nextId++,physId:a.physId,date:a.date,callType:a.callType,irGroup:a.irGroup,site:a.site,notes:a._cover?`Auto (covering ${a.irGroup})`:'Auto'});
     // Auto-create a 1st proc shift for daily calls where physician had none scheduled.
@@ -50882,6 +51349,9 @@ function applyIRAA(){
         procShiftsSkipped++;
         skippedLog.push(`${a.date} · ${p.last} — no rule-valid site for auto-shift (call was still assigned)`);
       }
+    } else {
+      // rs-v152: a shift left from an earlier call, at the site of the group this call is for, moves to their own group
+      procShiftsMoved+=_irResitePaired(S.physicians.find(x=>x.id===a.physId),a.callType==='weekend'?[a.date,addDays(a.date,3)]:[a.date]);
     }
   });
   const n=toApply.length;
@@ -50890,6 +51360,11 @@ function applyIRAA(){
   triggerSave();
   _afterMutation();
   let note=procShiftsAdded?` · ${procShiftsAdded} proc shift(s) auto-created`:'';
+  if(procShiftsMoved){
+    const opened=_irSlotsOpened(_was,S.irShifts);
+    note+=` · ${procShiftsMoved} proc shift(s) from an earlier call moved to the physician's own group`
+      +(opened?` · ${opened} day slot(s) open now: fill them with the IR Shift Builder or “Procedure Shifts (fill to 100% FTE)”`:'');
+  }
   if(procShiftsSkipped) note+=` · ${procShiftsSkipped} proc shift(s) skipped (no rule-valid site)`;
   let html=`<div class="note ns">${n} IR call assignment(s) applied across ${_iraPeriodLabel(_iraMonths())}${note}.</div>`;
   if(skippedLog.length){
@@ -51296,6 +51771,9 @@ function previewIRRebalance(){
         gShiftEntries.sort((a,b)=>a.date>b.date?1:-1);
         if(!gShiftEntries.length) return; // truly no slots configured
       }
+      // rs-v152: a shift put by hand at the site of the group they are on call for is in the plan as it is (_irHandKept).
+      gShiftEntries=gShiftEntries.filter(e=>{ if(e._synthetic||!_irHandKept(e)) return true;
+        plan.shifts.push({physId:e.physId,date:e.date,site:e.site,shift:e.shift,slotLabel:e.slotLabel||'',irGroup:g,sub:e.sub||'',notes:e.notes||'',origPhysId:e.physId,origId:e.id,isSwap:false}); });
       // For non-synthetic entries (existing irShifts), look up site metadata so role gates apply
       gShiftEntries.forEach(e=>{
         if(e.mixed===undefined){
@@ -51630,10 +52108,13 @@ function previewIRRebalance(){
     // (_irrStartQuotas) — the physician already on a slot keeps it while under quota, and the slots are decided
     // in one fixed date → group → site order. The shifts the plan lands on are the ones _irrDayFillMatch
     // matches: the period's non-Home shifts of these groups, by date and site.
-    const pool=(S.irShifts||[]).filter(s=>inPeriod(s.date)&&groups.includes(s.irGroup)&&s.shift!=='Home');
+    // rs-v152: but not one put by hand at the site of the group they are on call for (_irHandKept): it holds its slot,
+    // as a shift of a group this run leaves alone.
+    const inRun=s=>groups.includes(s.irGroup)&&!_irHandKept(s);
+    const pool=(S.irShifts||[]).filter(s=>inPeriod(s.date)&&inRun(s)&&s.shift!=='Home');
     const atKey={}; pool.forEach(s=>{ if((s.shift||'1st')==='1st') (atKey[s.date+'|'+s.site]=atKey[s.date+'|'+s.site]||[]).push(s); });
     // A 1st shift of a group this run leaves alone (the group filter) holds its slot: the plan does not refill it.
-    const outside={}; (S.irShifts||[]).forEach(s=>{ if(inPeriod(s.date)&&!groups.includes(s.irGroup)&&(s.shift||'1st')==='1st') outside[s.date+'|'+s.site]=(outside[s.date+'|'+s.site]||0)+1; });
+    const outside={}; (S.irShifts||[]).forEach(s=>{ if(inPeriod(s.date)&&!inRun(s)&&(s.shift||'1st')==='1st') outside[s.date+'|'+s.site]=(outside[s.date+'|'+s.site]||0)+1; });
 
     // ── Enumerate every Day Shift slot for each group across the period ──
     // Include mixed-role sites (Riverview etc.) where ownership belongs to this group,
@@ -51680,10 +52161,11 @@ function previewIRRebalance(){
     // 'shifts' branch's rule), so they are not moved to an earlier site of the same day.
     const keyHasSlot=new Set(slots.map(s=>s.date+'|'+s.site));
     const replaced=new Set(pool.filter(s=>(s.shift||'1st')==='1st'&&keyHasSlot.has(s.date+'|'+s.site)).map(s=>s.id));
-    const busy=new Set(), pend={}, homeOn={};
+    // rs-v152: …except on a slot they may not have that day (on call for that slot's group): they are not held free for it.
+    const busy=new Set(), pend={}, homeOn={}, notTheirs=new Set(pool.filter(s=>{ const p=_physById(s.physId); return p&&_irDayGroupBlock(p,s.site,s.date); }).map(s=>s.id));
     (S.drShifts||[]).forEach(s=>{ if(inPeriod(s.date)) busy.add(s.physId+'|'+s.date); });
     (S.irShifts||[]).forEach(s=>{ if(!inPeriod(s.date)) return; const k=s.physId+'|'+s.date;
-      if(replaced.has(s.id)) pend[k]=(pend[k]||0)+1;
+      if(replaced.has(s.id)) pend[k]=(pend[k]||0)+(notTheirs.has(s.id)?0:1);
       else if(s.shift==='Home'&&groups.includes(s.irGroup)) (homeOn[k]=homeOn[k]||[]).push(s);
       else busy.add(k); });
     // The rules read the plan as it stands: the replaced shifts drop out of S.irShifts (a converted Home shift
@@ -51707,7 +52189,11 @@ function previewIRRebalance(){
     // Call pools: a member covering another pool's call is on call in their own group too (_irsaXPoolOnCall,
     // _irsaOnCallIds), as the builders and Procedure Shifts place them.
     const callOn={}, xOnG={}; groups.forEach(g=>{ callOn[g]=_irsaBuildCallMap(g,months,S.irCalls||[]); xOnG[g]=_irsaXPoolOnCall(g,months,S.irCalls||[]); });
-    const onCall=(p,slot)=>_irsaOnCallIds(callOn[slot.irGroup]||{},xOnG[slot.irGroup],slot.date).indexOf(p.id)>=0;
+    // rs-v152: the map holds one physician a day, so on a Monday the weekend caller hides the weekday caller. On a day
+    // somebody of the group is on call for another group (and may need a slot here), a weekday caller on their own
+    // slot counts as on call too, so they are not the one who loses it.
+    const onCall=(p,slot)=>_irsaOnCallIds(callOn[slot.irGroup]||{},xOnG[slot.irGroup],slot.date).indexOf(p.id)>=0
+      ||(!!(xOnG[slot.irGroup]||{})[slot.date]&&slot.holders.includes(p.id)&&_shiftsOnDate('irc',slot.date).some(c=>c.physId===p.id&&c.callType==='daily'));
     let day=null, dayEntries=[], dayMiss=[];
     // A slot nobody could take when it came up is tried once more at the end of its day (rs-v136): a physician
     // kept free for a slot of theirs later that day that then went to someone else is free by then (e.g. a
@@ -51755,7 +52241,7 @@ function previewIRRebalance(){
       if(!eligible.length){
         const xFillins = slot.fillins || [];
         if(xFillins.length){
-          const xPool = (S.physicians||[]).filter(p => p.irFte>0 && p.irGroup!==g && xFillins.indexOf(p.id)>=0 && freeOn(p,slot.date) && !(skip&&skip.has(p.id)) && ok(p,slot));
+          const xPool = (S.physicians||[]).filter(p => p.irFte>0 && p.irGroup!==g && xFillins.indexOf(p.id)>=0 && freeOn(p,slot.date) && !(skip&&skip.has(p.id)) && !_irDayGroupBlock(p,slot.site,slot.date) && ok(p,slot));
           if(xPool.length){ _fromCrossGroup = true; eligible.push(...xPool); }
         }
       }
@@ -51818,7 +52304,7 @@ function previewIRRebalance(){
       if(slot.date!==day){ closeDay(); day=slot.date; }
       const key=slot.date+'|'+slot.site, mine=atKey[key]||[];
       slot.holders=mine.map(s=>s.physId);
-      if(!opened.has(key)){ opened.add(key); mine.forEach(s=>{ pend[s.physId+'|'+s.date]--; }); }
+      if(!opened.has(key)){ opened.add(key); mine.forEach(s=>{ if(!notTheirs.has(s.id)) pend[s.physId+'|'+s.date]--; }); }
       if(!place(slot,null)) dayMiss.push(slot);
     });
     closeDay();
@@ -51828,7 +52314,7 @@ function previewIRRebalance(){
     _dfm.keep.forEach(s=>{ _dfKept[s.physId]=(_dfKept[s.physId]||0)+1; });
     // rs-v135: so do the period's procedure shifts the match does not see at all — their irGroup is none of
     // these groups (e.g. empty). Apply leaves them as they are, and Before counts them, so After does too.
-    (S.irShifts||[]).forEach(s=>{ if(inPeriod(s.date)&&s.shift!=='Home'&&!groups.includes(s.irGroup)) _dfKept[s.physId]=(_dfKept[s.physId]||0)+1; });
+    (S.irShifts||[]).forEach(s=>{ if(inPeriod(s.date)&&s.shift!=='Home'&&!inRun(s)) _dfKept[s.physId]=(_dfKept[s.physId]||0)+1; });
 
     // ── Preview table ──
     const months2=months;
@@ -52151,6 +52637,7 @@ function previewIRRebalance(){
           if(!natLangRulesOk(_ctx)) return false;
           if(!tbRulesOk(p, _ctx)) return false;
           if(!callDayRulesOk(p, _ctx)) return false;
+          if(_irCallDayGroupBlock(p,date,'daily',g)) return false;   // already works at this group's site that day
           // Implicit tumor board / clinic participation block — mirrors
           // previewIRAA. A physician in the allowedPhysIds of a conference
           // occurring on `date` can't take call that day.
@@ -52272,6 +52759,7 @@ function previewIRRebalance(){
           if(!natLangRulesOk(_ctx)) return false;
           if(span.some(d => !tbRulesOk(p, {physId:p.id,date:d,site:p.irSitePrim||'',shift:'ir-weekend',irGroup:g,kind:'ir-weekend'}))) return false;
           if(!callDayRulesOk(p, _ctx)) return false;
+          if(_irCallDayGroupBlock(p,fridayDate,'weekend',g)) return false;   // works at this group's site that Friday or Monday
           // Implicit tumor board / clinic participation — block if physician
           // is an assigned participant on ANY day of the Fri→Mon span.
           if(span.some(d => {
@@ -52562,6 +53050,8 @@ function previewIRRebalance(){
   if(noShiftCount){
     html+=`<div class="note nw mb12" >⚠ ${noShiftCount} daily call assignment(s) were placed on dates where the physician has no IR procedure shift scheduled. These are marked ⚠ in the table. After applying, assign IR procedure shifts on those dates or run the IR Shift Auto-Assign first.</div>`;
   }
+  const _opens=_irrCallSlotsOpened([...plan.daily,...plan.weekend]);   // rs-v152
+  if(_opens) html+=`<div class="note nw mb12" id="irr-opens">⚠ Applying every row leaves ${_opens} day slot(s) open. On those days a physician on call for another group has a day shift from an earlier call at that group's site; it moves to their own group. Fill them afterwards with the IR Shift Builder or “Procedure Shifts (fill to 100% FTE)”.</div>`;
   if(totalFailed){
     const allFailed=[...plan.failedD,...plan.failedW].sort();
     // rs-v148: weekdays open on days a pool is held to the Settings weekday maximum (less than 1.0 call FTE in all) —
@@ -52707,7 +53197,7 @@ function _irrUpdateDistribution(){
 // physician on another shift that day (one shift a day) or the physician cannot work it: it is removed.
 // Pure: preview counts with it, apply acts on it.
 function _irrDayFillMatch(planShifts, inPeriod, groups){
-  const pool=(S.irShifts||[]).filter(s=>inPeriod(s.date)&&groups.includes(s.irGroup)&&s.shift!=='Home');
+  const pool=(S.irShifts||[]).filter(s=>inPeriod(s.date)&&groups.includes(s.irGroup)&&s.shift!=='Home'&&!_irHandKept(s));
   const at={}; pool.forEach(s=>{ if((s.shift||'1st')==='1st') (at[s.date+'|'+s.site]=at[s.date+'|'+s.site]||[]).push(s); });
   const planned=new Set(planShifts.map(a=>a.physId+'|'+a.date)), taken=new Set(), reuse=[], add=[], rest=[];
   planShifts.forEach(a=>{ const o=(at[a.date+'|'+a.site]||[]).find(s=>!taken.has(s.id)&&s.physId===a.physId);
@@ -52774,6 +53264,7 @@ async function applyIRRebalance(){
       return o&&o.date===a.date&&o.physId===a.origPhysId&&o.physId!==eff(a);
     });
     if(!_canEditScheduleRows(changed)) return;
+    const _undo=_holUndoBegin('IR shifts rebalanced'), _lost=_irDayGroupLost(changed.filter(a=>!a.synthetic).map(a=>byId.get(a.origId)));
     let appliedSwaps=0,revertedSwaps=0,added=0;
     _irrPlan.shifts.forEach(a=>{
       const physId=eff(a);
@@ -52786,12 +53277,14 @@ async function applyIRRebalance(){
       if(!o||o.physId!==a.origPhysId||o.date!==a.date) return;   // removed or changed since the preview
       if(o.physId!==physId){ o.physId=physId; o.notes=a.notes||''; }
     });
-    if(typeof _audit==='function') _audit('irRebalance.shifts.apply', {totalApplied:_irrPlan.shifts.length, appliedSwaps, revertedSwaps, added, type:'shifts', months});
+    const _again=_irKeepCallDayShifts(_lost);   // rs-v152: on call for another group, they work the day at their own site
+    if(typeof _audit==='function') _audit('irRebalance.shifts.apply', {totalApplied:_irrPlan.shifts.length, appliedSwaps, revertedSwaps, added, type:'shifts', months, ...(_again?{ownGroupCallDays:_again}:{})});
     triggerSave();
+    _holUndoEnd(_undo);
     _irrPlan=null;
     document.getElementById('irr-apply').style.display='none';
     document.getElementById('irr-apply-note').textContent='';
-    const addTxt=added?` \u00b7 ${added} shift(s) added for a group with none scheduled`:'';
+    const addTxt=(added?` \u00b7 ${added} shift(s) added for a group with none scheduled`:'')+(_again?` \u00b7 ${_again} physician(s) on call for another group now work that day in their own group`:'');
     _updateSaveUI(`\u2713 Shifts rebalanced \u2014 ${appliedSwaps} swap(s) applied${addTxt}`,'var(--green-t)');
     renderIRRebalancePrep();
     document.getElementById('irr-preview').innerHTML=`<div class="note ns">\u2713 Done. ${appliedSwaps} reassignment(s) applied${addTxt}.</div>`;
@@ -52818,15 +53311,18 @@ async function applyIRRebalance(){
     const changed=m.reuse.filter(([a,o])=>o.physId!==a.physId).map(([,o])=>o);
     const removed=S.irShifts.filter(s=>removeHome(s)||m.drop.has(s.id));
     if(!_canEditScheduleRows([...changed,...removed,...m.add])) return;
+    const _undo=_holUndoBegin('IR day shifts filled'), _lost=_irDayGroupLost([...changed,...removed.filter(s=>s.shift!=='Home')]);
     S.irShifts=S.irShifts.filter(s=>!removeHome(s));
     let reassigned=0;
     m.reuse.forEach(([a,o])=>{ if(o.physId!==a.physId){ o.physId=a.physId; o.notes=a.notes||''; o.irGroup=a.irGroup; reassigned++; } });
     m.add.forEach(a=>S.irShifts.push({id:S.nextId++,physId:a.physId,date:a.date,shift:'1st',
       site:a.site,sub:a.sub||'',notes:a.notes||'',irGroup:a.irGroup}));
     if(m.drop.size) S.irShifts=S.irShifts.filter(s=>!m.drop.has(s.id));
+    const _again=_irKeepCallDayShifts(_lost);   // rs-v152: on call for another group, they work the day at their own site
     if(typeof _audit==='function') _audit('irRebalance.shifts.apply', {totalApplied:_irrPlan.shifts.length, appliedSwaps, revertedSwaps, type:_irrPlan?.type||'shifts', months,
-      reassigned, unchanged:m.reuse.length-reassigned, added:m.add.length, kept:m.keep.length, removed:m.drop.size, held:m.held});
+      reassigned, unchanged:m.reuse.length-reassigned, added:m.add.length, kept:m.keep.length, removed:m.drop.size, held:m.held, ...(_again?{ownGroupCallDays:_again}:{})});
     triggerSave();
+    _holUndoEnd(_undo);
     const isDayFill=_irrPlan?.type==='day-fill';
     // The Done message counts what was done (rs-v135): the shifts the plan sits on — unchanged or reassigned
     // in place — plus the ones added; a held move is not made and is reported on its own.
@@ -52841,7 +53337,7 @@ async function applyIRRebalance(){
       'var(--green-t)');
     renderIRRebalancePrep();
     document.getElementById('irr-preview').innerHTML=isDayFill
-      ?`<div class="note ns">✓ Done. ${m.reuse.length+m.add.length} Day Shift(s) filled across the period (${m.reuse.length-reassigned} unchanged, ${reassigned} reassigned in place, ${m.add.length} added)${m.keep.length?' · '+m.keep.length+' shift(s) the plan does not fill kept':''}${m.held?' · '+m.held+' planned move(s) not made (each would leave a slot empty)':''}${m.drop.size?' · '+m.drop.size+' removed':''}${homesDisplaced?' · '+homesDisplaced+' Home shift(s) converted to Procedure':' · no Home shifts displaced'}. Refresh to see updated FTE %.</div>`
+      ?`<div class="note ns">✓ Done. ${m.reuse.length+m.add.length} Day Shift(s) filled across the period (${m.reuse.length-reassigned} unchanged, ${reassigned} reassigned in place, ${m.add.length} added)${m.keep.length?' · '+m.keep.length+' shift(s) the plan does not fill kept':''}${m.held?' · '+m.held+' planned move(s) not made (each would leave a slot empty)':''}${m.drop.size?' · '+m.drop.size+' removed':''}${_again?' · '+_again+' physician(s) on call for another group now work that day in their own group':''}${homesDisplaced?' · '+homesDisplaced+' Home shift(s) converted to Procedure':' · no Home shifts displaced'}. Refresh to see updated FTE %.</div>`
       :`<div class="note ns">✓ Done. ${appliedSwaps} reassignment(s) applied.</div>`;
     return;
   }
@@ -52897,19 +53393,22 @@ async function applyIRRebalance(){
   const toAdd=[...(_irrPlan.daily||[]),...(_irrPlan.weekend||[])];
   if(!_canEditScheduleRows(toAdd)) return;
   const _planKeys=new Set(toAdd.map(a=>`${a.irGroup}|${a.callType}|${a.date}`));
+  const _hadDaily=new Set();               // who held the weekday calls the plan replaces ('physId|date')
+  const _undo=_holUndoBegin('IR calls rebalanced');
   S.irCalls=S.irCalls.filter(c=>{
     if(!inPeriod(c.date)) return true;
     if(!groups.includes(c.irGroup)) return true;
     if(!types.includes(c.callType)) return true;
     if(isHolidaySynced(c)) return true; // never delete holiday-synced calls
     if(!_planKeys.has(`${c.irGroup}|${c.callType}|${c.date}`)) return true;
+    if(c.callType!=='weekend') _hadDaily.add(c.physId+'|'+c.date);
     return false;
   });
 
   // Insert plan entries — for swaps, respect checkbox state; unchecked reverts to original
+  const _was=(S.irShifts||[]).map(s=>({date:s.date,site:s.site,shift:s.shift}));   // the day shifts as they are now
   let appliedSwaps=0, revertedSwaps=0;
-  let procShiftsAdded=0;
-  const _procSkipped=[];
+  const _got=[], _procSkipped=[];           // the procedure shifts created here
   toAdd.forEach(a=>{
     let physId=a.physId;
     let note=a.notes||'';
@@ -52930,22 +53429,30 @@ async function applyIRRebalance(){
     if(a.callType==='daily'&&!_hasIRShiftOnDate(physId,a.date)){
       const p=S.physicians.find(x=>x.id===physId);
       const _ownG=p?(p.irGroup||''):(a.irGroup||'');   // call pools: the physician's own group's shift
-      const site=p?.irSitePrim||(_ownG?(S.sites.find(s=>s.irGroup===_ownG)?.name||''):'');
+      // rs-v152: on call for another group the workday stays in their own group (_irPairedShiftSite)
+      const _other=p&&_irOtherGroupCalls(p,a.date,S.irCalls).length;
+      const site=_other?_irPairedShiftSite(p,a.date):(p?.irSitePrim||(_ownG?(S.sites.find(s=>s.irGroup===_ownG)?.name||''):''));
       // Call pools (rs-v136): no primary site and no site of their own group (a volunteer with no IR
       // group) — no shift at no site; reported, as the IR call builder's Apply does.
       if(!site){ _procSkipped.push(`${pname(physId)} ${a.date}`); return; }
-      S.irShifts.push({id:S.nextId++,physId,date:a.date,shift:'1st',
+      _got.push({id:S.nextId++,physId,date:a.date,shift:'1st',
         site,sub:'',notes:'Auto (with call)',irGroup:_ownG});
-      procShiftsAdded++;
-    }
+      S.irShifts.push(_got[_got.length-1]);
+    } else _irResitePaired(S.physicians.find(x=>x.id===physId),a.callType==='weekend'?[a.date,addDays(a.date,3)]:[a.date]);
   });
+  // rs-v152: the shift made only for a call that went to someone else goes when that one now works at the same site
+  // (both stayed). Slots that lost their physician (_irResitePaired) are named.
+  const procShiftsAdded=_got.length, procShiftsRemoved=_irHandOverShifts(_hadDaily,_got), _opened=_irSlotsOpened(_was,S.irShifts);
 
-  if(typeof _audit==='function') _audit('irRebalance.calls.apply', {totalAdded:toAdd.length, appliedSwaps, revertedSwaps, procShiftsAdded, types, months, ...(_procSkipped.length?{procShiftsSkipped:_procSkipped.length}:{})});
+  if(typeof _audit==='function') _audit('irRebalance.calls.apply', {totalAdded:toAdd.length, appliedSwaps, revertedSwaps, procShiftsAdded, types, months, ...(_procSkipped.length?{procShiftsSkipped:_procSkipped.length}:{}), ...(procShiftsRemoved?{procShiftsRemoved}:{})});
   triggerSave();
+  _holUndoEnd(_undo);
   _irrPlan=null;
   document.getElementById('irr-apply').style.display='none';
   document.getElementById('irr-apply-note').textContent='';
-  const procNote=(procShiftsAdded?` · ${procShiftsAdded} proc shift(s) auto-created`:'')+(_procSkipped.length?` · ${_procSkipped.length} proc shift(s) not auto-created (no primary site)`:'');
+  const _goneNote=(procShiftsRemoved?` · ${procShiftsRemoved} proc shift(s) went with the call they were made for`:'')
+    +(_opened?` · ${_opened} day slot(s) open now: fill them with the IR Shift Builder or “Procedure Shifts (fill to 100% FTE)”`:'');
+  const procNote=(procShiftsAdded?` · ${procShiftsAdded} proc shift(s) auto-created`:'')+_goneNote+(_procSkipped.length?` · ${_procSkipped.length} proc shift(s) not auto-created (no primary site)`:'');
   _updateSaveUI(`✓ Rebalanced — ${appliedSwaps} swap(s) applied, ${revertedSwaps} kept original${procNote}`,'var(--green-t)');
   // Same fix as applyIRShiftAA / applyAA — every dependent view
   // (calendar, dashboard, FTE, fairness, unfilled-slots tab) needs
@@ -52955,8 +53462,8 @@ async function applyIRRebalance(){
   if(typeof _afterMutation === 'function') _afterMutation();
   renderIRRebalancePrep();
   document.getElementById('irr-preview').innerHTML=
-    `<div class="note ns">✓ Done. ${appliedSwaps} reassignment(s) applied, ${revertedSwaps} kept with original physician.</div>`
-    +(_procSkipped.length?`<div class="note nw mt8" style="font-size:11px">Proc shifts not auto-created (${_procSkipped.length}) — no primary IR site and no site of their own IR group; add the shift by hand or set a primary IR site: ${escHtml(_procSkipped.slice(0,12).join(', '))}${_procSkipped.length>12?' …':''}</div>`:'');
+    `<div class="note ns">✓ Done. ${appliedSwaps} reassignment(s) applied, ${revertedSwaps} kept with original physician${_goneNote}.</div>`
+    +(_procSkipped.length?`<div class="note nw mt8" style="font-size:11px">Proc shifts not auto-created (${_procSkipped.length}) — no primary IR site and no site of their own IR group their rules allow; add the shift by hand or set a primary IR site: ${escHtml(_procSkipped.slice(0,12).join(', '))}${_procSkipped.length>12?' …':''}</div>`:'');
 }
 
 
@@ -54840,7 +55347,11 @@ function _holExtendWrite(item, d, gone){
   if(gone) gone.irCalls+=item.displaced.filter(c=>c.kind==='irCall').length;
   // the app's normal calendar sync for the days they get (as a new assignment gets): history entries never sync
   item.holders.filter(x=>!x.history).forEach(x=>{
-    if(_holIsIRPool(x.group)) _holSyncIRDatesKeep(x.physId, x.dates, d.name, x.group);   // not over a holder on the slot (rs-v144 fix stage)
+    if(_holIsIRPool(x.group)){
+      _holSyncIRDatesKeep(x.physId, x.dates, d.name, x.group);   // not over a holder on the slot (rs-v144 fix stage)
+      const _p=_physById(x.physId), _dg=_holDayGroupWhy(_p, x.dates, x.group);   // rs-v152: whoever holds a holiday holds its whole block, so it is said, not refused
+      if(_dg&&typeof _toast==='function') _toast(`${_p.last} ${_dg}. Their holiday call now covers that day: change the day shift on the IR Shift Builder page.`,'warn');
+    }
     else if(x.group==='DR') _syncHolDRDates(x.physId, x.dates, d.name);
   });
   if(gone) gone.drShifts+=Math.max(0,n0-(S.drShifts||[]).length);
@@ -55716,7 +56227,8 @@ function saveEditHoliday(id){
       if(_holIsIRPool(_ng) && !_irCallPhys(_np)){ alert(`${_np.last} has no IR FTE and cannot take IR holiday call.`); return; }
       if(_ng==='DR' && _np.role==='IR'){ alert('IR-only physicians cannot take DR holiday call.'); return; }
     } }
-  { const _np=_physById(+physEl?.value||h.physId); if(_np && !_confirmBeforeStart(_np,[dateEl.value])) return; }
+  { const _np=_physById(+physEl?.value||h.physId), _ng=grpEl?.value||h.group; if(_np && !_confirmBeforeStart(_np,[dateEl.value])) return;
+    if(_np && (_np.id!==h.physId || _ng!==h.group || dateEl.value!==h.date) && !_newNotes.startsWith('Imported history') && !_holDayGroupAsk(_np,[dateEl.value],_ng)) return; }   // rs-v152
   // Name + Year link the entry to its definition (pills, Auto-Assign, Counter, All Call
   // workbook), so an edited name, date or Year is filed the way a new assignment is
   // (_holAssignYear, rs-v136). Moving a Thanksgiving 2026 entry to 2027-11-25 kept 2026:
@@ -55911,6 +56423,26 @@ function _syncHolIRDates(physId, dates, holName, pool){
     _syncHolidayToIRCall(physId, date, holName, pool);
   });
   _holDropMondayRegular(physId, dates, holName, pool);
+  _holResite(physId, dates);
+}
+// rs-v152 — the workday follows the day group (_irDayGroupBlock), for holiday call given by a click (assign, ↔, ✏,
+// the draw, a block completed): a shift made only for an earlier call, at the site of the group they are now on
+// holiday call for, moves to their own group. Never from the mirror a load runs: a load moves nothing.
+function _holResite(physId, dates){ _irResiteTell(_physById(physId), _holIRCoverDays(dates)); }
+// Why this holiday call would put them on call for another group on a day they work at that group's site (the
+// Friday and the Monday of its weekend record count), or ''. The draw leaves them out, the hand paths ask.
+function _holDayGroupWhy(p, dates, pool){
+  if(!_holIsIRPool(pool)) return '';
+  for(const d of (dates || [])){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(d || ''))) continue;
+    const sl = _holIRCallSlot(d), why = _irCallDayGroupBlock(p, sl.callDate, sl.callType, _holIRCallGroupOf(p, pool));
+    if(why) return why;
+  }
+  return '';
+}
+function _holDayGroupAsk(p, dates, pool){
+  const why = _holDayGroupWhy(p, dates, pool);
+  return !why || confirm(`${p.last} ${why}.\n\nAssign the holiday call anyway?`);
 }
 // rs-v145 — a holiday's own Monday (Memorial Day, Labor Day) rides on the Fri→Mon weekend record. A REGULAR
 // daily call of that pool on the Monday — built before the holiday had a slot in the pool — stayed next to
@@ -55956,6 +56488,7 @@ function _holSyncIRDatesKeep(physId, dates, holName, pool){
     _syncHolidayToIRCall(physId, date, holName, pool);
   });
   _holDropMondayRegular(physId, dates, holName, pool);
+  _holResite(physId, dates);
 }
 
 // ── Holiday: the IR calendar mirror follows the pool (rs-v144) ───────────────────
@@ -56096,7 +56629,8 @@ async function holConflictKeep(pool, callType, callDate, physId){
   const _sig=list=>list.map(r=>`${r.id}:${r.physId}:${r.date}:${r.group}`).sort().join(',');
   const _shown=_sig(rows);
   const txt=lose.map(x=>`${pname(x.physId)}'s ${x.names.map(n=>`“${n}”`).join(', ')} assignment for ${_holFmtDates(x.dates,true)}`).join('; ');
-  const body=`${pname(physId)} keeps IR ${pool}, ${_holIRSlotWords(callType,callDate)}. This removes ${txt}. Any other days they hold stay as they are.`;
+  const _dg=_irCallDayGroupBlock(_physById(physId), callDate, callType, pool);   // rs-v152: works at this group's site that day
+  const body=`${pname(physId)} keeps IR ${pool}, ${_holIRSlotWords(callType,callDate)}. This removes ${txt}. Any other days they hold stay as they are.${_dg?` Note: ${pname(physId)} ${_dg}.`:''}`;
   const ok=(typeof _rsConfirm==='function')
     ? await _rsConfirm({title:`Keep ${pname(physId)} on this holiday call?`, bodyHtml:`<div style="font-size:12px;line-height:1.5">${escHtml(body)}</div>`, confirmLabel:'Keep and remove the other', destructive:true})
     : confirm(body);
@@ -56126,6 +56660,7 @@ async function holConflictKeep(pool, callType, callDate, physId){
   _syncHolidayToIRCall(physId, _kx.dates[0], _kx.names[0], pool, {force:true});
   // rs-v146: on the Fri→Mon record now — a regular daily call on a holiday Monday they hold goes, named (as after ↔)
   if(callType==='weekend') _holDropMondayRegular(physId, _kx.dates, _kx.names[0], pool);
+  _holResite(physId, _kx.dates);
   _holResyncAfterEdit();
   triggerSave();
   _holUndoEnd(_undo);
@@ -57006,10 +57541,10 @@ function previewHolRandom(){
             const _who=[...new Map(_via.map(v=>[v.physId,v])).values()];
             const _off=_who.filter(v=>{ const p=_physById(v.physId); if(!p||_physYearFraction(p,year)<=0) return true;
               const vd=_awayDays(p.id); if((def.dates||[]).some(dt=>vd.has(dt))) return true;
-              return _isIRg&&_holIRCoverDays(def.dates).some(dt=>isSoldBackDate(p.id,dt)||isIRCallBlackout(p.id,dt)); });
+              return _isIRg&&(_holIRCoverDays(def.dates).some(dt=>isSoldBackDate(p.id,dt)||isIRCallBlackout(p.id,dt))||!!_holDayGroupWhy(p,def.dates,grp)); });
             const _sd=[...new Set(_via.map(v=>v.date))].sort(), _sn=[...new Set(_via.map(v=>v.name))].map(n=>`“${escHtml(n)}”`).join(', ');
             if(_off.length){
-              _sharedOff.push(`${escHtml(def.name)} [${escHtml(labelOf(grp))}] — it shares ${escHtml(_holFmtDates(_sd,true))} with ${_sn}, and ${_off.map(v=>pnameHtml(v.physId)).join(', ')} cannot take the rest of it (away, or not on staff yet)`);
+              _sharedOff.push(`${escHtml(def.name)} [${escHtml(labelOf(grp))}] — it shares ${escHtml(_holFmtDates(_sd,true))} with ${_sn}, and ${_off.map(v=>pnameHtml(v.physId)).join(', ')} cannot take the rest of it (away, not on staff yet, or at work at that group's site on a day its call covers)`);
               return;
             }
             const _needs=grp==='DR'&&_holNeedsActive()?_holNeedsFor():null, _took=new Map();
@@ -57159,6 +57694,7 @@ function previewHolRandom(){
       const physSlotsToFill = slotsNeeded - alreadyPhys.size - previewPhys.length;
       if(physSlotsToFill<=0) return;
       for(let slot=0;slot<physSlotsToFill;slot++){
+        const _dgOff=[];
         const eligible=careerData.filter(d=>{
           const p=d.p;
           if(alreadyPhys.has(p.id)) return false;
@@ -57176,11 +57712,14 @@ function previewHolRandom(){
           // Adjacent-block check
           if(_isAdjacentToExistingBlock(p.id)) return false;
           if(_clashesOtherPool(p.id)) return false;                         // holds / is drawn for it in another pool
-          return true;
+          // rs-v152: at work at this group's site on a day the call covers, their own group being another one
+          const _dg=_holDayGroupWhy(p,def.dates,grp);
+          if(_dg) _dgOff.push(`${pname(p.id)} ${_dg}`);
+          return !_dg;
         });
 
         if(!eligible.length){
-          gaps.push(`${def.name} [${labelOf(grp)}]`);
+          gaps.push(`${def.name} [${labelOf(grp)}]${_dgOff.length?` (${_dgOff.join('; ')})`:''}`);
           continue;
         }
 
@@ -58182,6 +58721,8 @@ function _doQuickAssign(date){
   const phys = _physById(physId);
   if(!phys){ alert('Physician not found.'); return; }
   if(!_confirmBeforeStart(phys,[date])) return;
+  const _dg = (kind === 'ir' && shift !== 'Home') ? _irDayGroupBlock(phys, site, date) : '';
+  if(_dg && !confirm(`${phys.last} is ${_dg}.\n\nAssign to ${site} anyway?`)) return;
   const newId = S.nextId++;
   if(kind === 'ir'){
     S.irShifts.push({ id:newId, physId, date, shift, site, sub:'', notes:'Quick assign', irGroup: phys.irGroup||'' });
@@ -58296,6 +58837,8 @@ async function claimOfferedShift(offerId, claimerPhysId){
     if(typeof _toast === 'function') _toast(`${claimer.last} already has a shift that day.`, 'warn');
     return;
   }
+  const _dg = _irTransferDayGroupWhy(claimer, Object.assign({}, s, { kind: offer.kind }));   // rs-v152
+  if(_dg && !confirm(`${claimer.last} ${_dg}.\n\nClaim this shift anyway?`)) return;
   // Commit SERVER-SIDE (rs_claim_offered_shift): reassigns the offerer's shift +
   // marks the offer claimed atomically (row lock, owner check). Client no longer
   // writes the blob; reflect authoritative state via a fresh pull.
@@ -60596,6 +61139,13 @@ function _processSickDay(physId, fromDate){
   }
 }
 
+// Why this physician may not cover the sick colleague's IR shift or IR call (the workday follows the day group), or ''.
+function _sickDayGroupWhy(p, a){
+  const row = a.kind === 'ir' ? (S.irShifts || []).find(x => x.id === a.id) : a.kind === 'irCall' ? (S.irCalls || []).find(x => x.id === a.id) : null;
+  if(!row) return '';
+  if(a.kind === 'irCall') return _irCallDayGroupBlock(p, row.date, row.callType === 'weekend' ? 'weekend' : 'daily', row.irGroup);   // a day shift moves with it here
+  return _irTransferDayGroupWhy(p, Object.assign({}, row, { kind: 'ir' }));
+}
 function _suggestSickCover(physId, rowIdx, shiftInfo){
   const ctx = window._sickDayContext;
   if(!ctx) return;
@@ -60606,6 +61156,7 @@ function _suggestSickCover(physId, rowIdx, shiftInfo){
     .filter(p => _physStartedBy(p, a.date))
     .filter(p => !(S.drShifts || []).some(s => s.physId === p.id && s.date === a.date && s.shift === a.shift && s.shift !== 'Home'))
     .filter(p => !(S.irShifts || []).some(s => s.physId === p.id && s.date === a.date && s.shift === a.shift && s.shift !== 'Home'))
+    .filter(p => !_sickDayGroupWhy(p, a))     // rs-v152: would work the day in the group they are on call for
     .slice(0, 8);
   const opts = cands.map(p => `<option value="${p.id}">${escHtml(p.last)}, ${escHtml(p.first)}</option>`).join('');
   if(!cands.length){
@@ -60634,6 +61185,13 @@ function _applySickCover(physId, rowIdx, a){
     if(_c && typeof _holCallLocked === 'function' && _holCallLocked(_c)){ alert(_holCallLockedMsg(_c)); return; }
     if(_c && _np && !_isHolidaySyncedCall(_c) && !_confirmIrCallMax(_np, _c.callType === 'weekend' ? 'weekend' : 'daily', _c.date)) return;
   }
+  // rs-v152: the workday follows the day group. Asked again here: the schedule may have changed since the list was made.
+  { const _np = _physById(newPhysId), _dg = _np ? _sickDayGroupWhy(_np, a) : '';
+    if(_dg && !confirm(`${_np.last} ${_dg}.\n\nAssign anyway?`)) return; }
+  if(a.kind === 'ir' && !(S.irShifts || []).some(x => x.id === a.id)){
+    if(typeof _toast === 'function') _toast('That shift is no longer on the schedule. Nothing left to cover.', 'info');
+    return;
+  }
   // Mutate the right collection.
   const origNote = ` (sick cover for ${pname(physId)})`;
   if(a.kind === 'dr'){
@@ -60641,10 +61199,15 @@ function _applySickCover(physId, rowIdx, a){
     if(s){ s.physId = newPhysId; s.notes = (s.notes || '') + origNote; }
   } else if(a.kind === 'ir'){
     const s = (S.irShifts || []).find(x => x.id === a.id);
-    if(s){ s.physId = newPhysId; s.notes = (s.notes || '') + origNote; }
+    if(s){ s.physId = newPhysId; s.notes = (s.notes || '') + origNote; s.irGroup = _physById(newPhysId)?.irGroup || s.irGroup; }
   } else if(a.kind === 'irCall'){
     const c = (S.irCalls || []).find(x => x.id === a.id);
-    if(c){ c.physId = newPhysId; c.notes = (c.notes || '') + origNote; c.notes = _irCoverNoteSync(c); }
+    if(c){
+      const undo = _holUndoBegin('sick cover'), old = { physId: c.physId, date: c.date, daily: c.callType !== 'weekend' };
+      c.physId = newPhysId; c.notes = (c.notes || '') + origNote; c.notes = _irCoverNoteSync(c);
+      _irPairFollows(old, c, true);   // the sick physician's day shift stays to be covered
+      _holUndoEnd(undo);
+    }
   }
   if(typeof _audit === 'function') _audit('sickDay.applied', { physId, newPhysId, kind:a.kind, id:a.id, date:a.date });
   if(typeof triggerSave === 'function') triggerSave();

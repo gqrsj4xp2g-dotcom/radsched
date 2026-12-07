@@ -291,6 +291,10 @@ function previewIRAA(){
     // Call-day-site rule (direction 2) — if physician has an EXISTING day
     // shift on any date in the span at the wrong site, block.
     if(!callDayRulesOk(p, nlCtx)) return 'call-day site rule (day shift at wrong site)';
+    // Call for another group (rs-v152) — not on a day they already work at that group's site:
+    // the workday belongs to their own group (_irDayGroupBlock).
+    const dayGroup = _irCallDayGroupBlock(p, date, kind, g);
+    if(dayGroup) return dayGroup;
     // Adjacency — HARD. Never back-to-back.
     if(!skipAdjacency){
       const adj = isWkd ? adjacencyReasonWeekend(p.id, date) : adjacencyReasonDaily(p.id, date);
@@ -1077,7 +1081,7 @@ function previewIRAA(){
         ${gaps.map(g=>escHtml(g)).join('<br>')}
       </div>
       <div style="margin-top:6px;font-size:11px;color:var(--txt3)">
-        Reason codes per physician: <strong>at fair share</strong> (already holds their share of this period), <strong>at Settings maximum</strong> (yearly maximum \u00d7 FTE \u00d7 part of year on staff; \u201cfor this point in the year\u201d when only part of the year is being built), <strong>vacation</strong>, <strong>not started yet</strong> (before their start date), <strong>sold-back</strong>, <strong>blackout</strong> (IR call blackout), <strong>2nd/3rd DR shift</strong>, <strong>already on IR this date</strong>, <strong>nearby weekend call</strong>, <strong>adjacent call</strong>, <strong>day condition</strong>, <strong>sequence rule</strong>, <strong>natural-language rule</strong>.
+        Reason codes per physician: <strong>at fair share</strong> (already holds their share of this period), <strong>at Settings maximum</strong> (yearly maximum \u00d7 FTE \u00d7 part of year on staff; \u201cfor this point in the year\u201d when only part of the year is being built), <strong>vacation</strong>, <strong>not started yet</strong> (before their start date), <strong>sold-back</strong>, <strong>blackout</strong> (IR call blackout), <strong>2nd/3rd DR shift</strong>, <strong>already on IR this date</strong>, <strong>nearby weekend call</strong>, <strong>adjacent call</strong>, <strong>day condition</strong>, <strong>sequence rule</strong>, <strong>natural-language rule</strong>, <strong>works at \u2026</strong> (already works that day at a site of the group the call is for; their workday belongs to their own group).
       </div>
     </div>`;
   }
@@ -1105,8 +1109,8 @@ function applyIRAA(){
   const toApply=[...S.iraPreview];
   S.iraPreview=[];
   let procShiftsAdded=0;
-  let procShiftsSkipped=0;
-  const skippedLog=[];
+  let procShiftsSkipped=0, procShiftsMoved=0;
+  const skippedLog=[], _was=S.irShifts.map(s=>({date:s.date,site:s.site,shift:s.shift}));   // the day shifts as they are now
   toApply.forEach(a=>{
     S.irCalls.push({id:S.nextId++,physId:a.physId,date:a.date,callType:a.callType,irGroup:a.irGroup,site:a.site,notes:a._cover?`Auto (covering ${a.irGroup})`:'Auto'});
     // Auto-create a 1st proc shift for daily calls where physician had none scheduled.
@@ -1153,6 +1157,9 @@ function applyIRAA(){
         procShiftsSkipped++;
         skippedLog.push(`${a.date} · ${p.last} — no rule-valid site for auto-shift (call was still assigned)`);
       }
+    } else {
+      // rs-v152: a shift left from an earlier call, at the site of the group this call is for, moves to their own group
+      procShiftsMoved+=_irResitePaired(S.physicians.find(x=>x.id===a.physId),a.callType==='weekend'?[a.date,addDays(a.date,3)]:[a.date]);
     }
   });
   const n=toApply.length;
@@ -1161,6 +1168,11 @@ function applyIRAA(){
   triggerSave();
   _afterMutation();
   let note=procShiftsAdded?` · ${procShiftsAdded} proc shift(s) auto-created`:'';
+  if(procShiftsMoved){
+    const opened=_irSlotsOpened(_was,S.irShifts);
+    note+=` · ${procShiftsMoved} proc shift(s) from an earlier call moved to the physician's own group`
+      +(opened?` · ${opened} day slot(s) open now: fill them with the IR Shift Builder or “Procedure Shifts (fill to 100% FTE)”`:'');
+  }
   if(procShiftsSkipped) note+=` · ${procShiftsSkipped} proc shift(s) skipped (no rule-valid site)`;
   let html=`<div class="note ns">${n} IR call assignment(s) applied across ${_iraPeriodLabel(_iraMonths())}${note}.</div>`;
   if(skippedLog.length){

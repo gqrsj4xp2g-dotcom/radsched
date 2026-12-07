@@ -10,7 +10,7 @@ const names = [
   '_canEditScheduleRows', '_physBookingsOnDate', '_wkndPlanRange', '_wkaaRange', '_drAutoRulesOk',
   'previewWkAA', 'applyWkAA', 'clearWkAA', 'clearIRCalls', 'clearWkCalls', 'clearDRShifts',
   'clearIRShifts', 'clearIRShiftsPeriod', 'applyIRShiftAA', 'applyIRAA', 'applyIRRebalance',
-  '_resetDRAutoAssign', '_holBackedCallIds'
+  '_resetDRAutoAssign', '_holBackedCallIds', '_irIsAutoShift', '_irIsPairedShift', '_irPairedLeft'
 ];
 const source = names.map(name => {
   const start = html.search(new RegExp('^(?:async )?function ' + name + '\\(', 'm'));
@@ -33,7 +33,7 @@ function fixture() {
     _periodToMonths: () => ['2027-02'], _periodLabel: () => 'February', _irrMonths: () => ['2027-02'],
     getIRGroups: () => ['North'], _iraStamp: () => 'stamp', _irsaStamp: () => 'stamp',
     previewIRAA: { _last: { stamp: 'stamp' } }, previewIRShiftAA: { _stamp: 'stamp' },
-    escHtml: String, confirm: () => true, _rsConfirm: async () => true,
+    escHtml: String, confirm: () => true, _rsConfirm: async () => true, _todayLocalISO: () => '2026-12-07',
     triggerSave: () => { saves++; }, renderWkBuilder() {},
     buildCal: () => [{ date: '2027-02-03' }], _filterCellsByPeriod: x => x,
     _isHolidaySyncedCall: () => false, _irrPlan: null, _irsaPreview: [], _wkAAPlan: null,

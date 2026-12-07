@@ -26,6 +26,7 @@ function setup({user=1, note='', response={ok:true}}={}) {
     S:{physicians:[],shiftListings:[{id:4,status:'open',sellerPhysId:1,shift:assignment,assignment,
       claims:[{id:10,claimantPhysId:2}]}]},
     CU:{physId:user,first:'Synthetic'},_rsPracticeId:()=>'fixture',pname:String,prompt:()=>note,confirm:()=>true,
+    _irTransferDayGroupWhy:()=>'',
     _initAuthClient:()=>({rpc:async (name,args)=>{calls.push({name,args});return {data:response};}}),
     _notify:(kind,result)=>notifications.push({kind,...result}),_toast:(message,kind)=>messages.push({message,kind}),
     _pullFromSupabase:async()=>null,_adminOnly:()=>true,_migLoadSwaps:async()=>{},renderSwaps(){},

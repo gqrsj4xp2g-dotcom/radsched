@@ -288,6 +288,8 @@ function _diagnoseSlotUnfillable(slot, opts){
     // Pre-existing assignments
     if((S.irShifts || []).find(s => s.physId === p.id && s.date === slot.date)) reasons.push('already has IR shift on this date');
     if((S.drShifts || []).find(s => s.physId === p.id && s.date === slot.date && s.shift !== 'Home')) reasons.push('already has DR shift on this date');
+    // On call for this slot's group while their own group is another: the workday stays in their own group
+    const dayGroup = typeof _irDayGroupBlock === 'function' ? _irDayGroupBlock(p, slot.site, slot.date) : '';
     // Existing IR call same date (would conflict with day shift)
     try{
       const onCall = (S.irCalls || []).some(ic => {
@@ -300,7 +302,8 @@ function _diagnoseSlotUnfillable(slot, opts){
         }
         return false;
       });
-      if(onCall) reasons.push('on IR call');
+      if(dayGroup) reasons.push(dayGroup);       // rs-v152: says which call, and where the workday stays
+      else if(onCall) reasons.push('on IR call');
     }catch(_){}
     // Group / fill-in eligibility (slot belongs to one IR group; phys is in another and isn't a fill-in)
     if(slot._group && p.irGroup && slot._group !== p.irGroup){
@@ -311,7 +314,7 @@ function _diagnoseSlotUnfillable(slot, opts){
       }
     }
     // Per-physician slot eligibility (anchors/fillins for mixed-role sites)
-    try{ if(typeof _irsaEligibleForSlot === 'function' && !_irsaEligibleForSlot(p, slot)) reasons.push('not eligible for this site (per anchor/fill-in roster)'); }catch(_){}
+    try{ if(typeof _irsaRosterOk === 'function' && !_irsaRosterOk(p, slot)) reasons.push('not eligible for this site (per anchor/fill-in roster)'); }catch(_){}
     // Site rules (max per month / week / blocked / preferred shifts)
     try{ if(typeof irSiteRuleOk === 'function' && !irSiteRuleOk(p, slot.site, slot.date)) reasons.push(`site rule blocks ${slot.site}`); }catch(_){}
     // Day condition
@@ -369,7 +372,7 @@ function _assignOverQuotaNow(payload){
   // Re-validate the hard constraints. Quota is intentionally NOT
   // checked here — that's exactly the override the admin is asking
   // for. But everything else must still hold.
-  let alsoOnCall = false;
+  let alsoOnCall = false, _dg = '';
   try{
     if(typeof vacDays === 'function' && vacDays(physId).has(date)){
       alert(`${p.last} is on vacation on ${date}. Remove the vacation entry first.`);
@@ -398,9 +401,12 @@ function _assignOverQuotaNow(payload){
     if(typeof callDayRulesOk === 'function' && !callDayRulesOk(p, _ctx)){
       if(!confirm(`Call-day site rule says ${p.last} should be at a different site for this date (they're on call). Assign anyway?`)) return;
     }
+    _dg = _irDayGroupBlock(p, site, date);
+    if(_dg && !confirm(`${p.last} is ${_dg}.\n\nAssign to ${site} anyway?`)) return;
   } catch(_){ /* defensive — never let the re-validation throw block the override */ }
   const newId = S.nextId++;
   const note = `Manual over-quota override${alsoOnCall ? ' (also on call)' : ''}`;
+  const _ownG = (_dg && p.irGroup) || irGroup || p.irGroup || '';   // rs-v152: on call for the slot's group, it counts under their own
   (S.irShifts = S.irShifts || []).push({
     id: newId,
     physId,
@@ -409,10 +415,10 @@ function _assignOverQuotaNow(payload){
     site,
     sub: '',
     slotLabel: slotLabel || '',
-    irGroup: irGroup || p.irGroup || '',
+    irGroup: _ownG,
     notes: note,
   });
-  if(typeof _audit === 'function') _audit('irShift.overrideOverQuota', { id: newId, physId, date, site, slotLabel: slotLabel||'', irGroup: irGroup||p.irGroup||'' });
+  if(typeof _audit === 'function') _audit('irShift.overrideOverQuota', { id: newId, physId, date, site, slotLabel: slotLabel||'', irGroup: _ownG });
   if(typeof triggerSave === 'function') triggerSave();
   if(typeof _afterMutation === 'function') _afterMutation();
   if(typeof _toast === 'function') _toast(`✓ Assigned ${p.last} to ${site}${slotLabel?' · '+slotLabel:''} on ${date} (over-quota override).`, 'ok');
@@ -448,7 +454,7 @@ function _renderUnfilledDiagnostic(unfilledSlots, opts){
   };
   let html = '<div class="card" style="margin-bottom:10px;border-left:3px solid var(--red,#dc2626)">' +
     '<div class="card-title">⚠ Unfillable Slots — ' + unfilledSlots.length + '</div>' +
-    '<div class="note ni" style="font-size:11px;margin-bottom:8px">Each row below is a slot the solver could not fill. Expand to see why each physician was excluded — fix the underlying rule, raise a quota, or use the cross-coverage pool to manually assign. A universal-holiday badge (🎉) marks dates that the auto-assigner SHOULD have skipped (Christmas, Thanksgiving, etc.) — these are expected and need Holiday Call coverage, not regular auto-assign.</div>';
+    '<div class="note ni" style="font-size:11px;margin-bottom:8px">Each row below is a slot the solver could not fill. Expand to see why each physician was excluded — fix the underlying rule, raise a quota, or use the cross-coverage pool to manually assign. A physician on call for another IR group works that day in their own group, so they are not placed at the other group\'s sites. A universal-holiday badge (🎉) marks dates that the auto-assigner SHOULD have skipped (Christmas, Thanksgiving, etc.) — these are expected and need Holiday Call coverage, not regular auto-assign.</div>';
   unfilledSlots.forEach(slot => {
     const diag = _diagnoseSlotUnfillable(slot, opts);
     // Aggregate first reason per phys → histogram for the summary line.

@@ -577,11 +577,13 @@ function _aiExecuteTool(name, input) {
     }
     if((S.irShifts||[]).find(s=>s.physId===physId&&s.date===date))
       return { ok:false, error:`${p.last} already has an IR shift on ${date}.` };
+    // No site named: their primary one, or on call for another group a site of their own group (rs-v152)
+    const siteName = site || (_irDayGroupBlock(p, p.irSitePrim || '', date) ? _irPairedShiftSite(p, date) : '') || p.irSitePrim || '';
     if(!force && typeof _physBookingsOnDate === 'function'){
-      const _b = _physBookingsOnDate(physId, date);
-      if(_b.length) return { ok:false, error:`${p.last} already has on ${date}: ${_b.map(x=>x.kind).join(', ')}. One shift per day — remove it first, or retry with force:true.` };
+      // The call itself is a booking, so this refusal comes first: it names the day-group reason too.
+      const _b = _physBookingsOnDate(physId, date), _dg = shift === 'Home' ? '' : _irDayGroupBlock(p, siteName, date);
+      if(_b.length) return { ok:false, error:`${p.last} already has on ${date}: ${_b.map(x=>x.kind).join(', ')}. One shift per day — remove it first, or retry with force:true.${_dg ? ` ${p.last} is also ${_dg}: do not force ${siteName} unless the user asked for that site.` : ''}` };
     }
-    const siteName = site || p.irSitePrim || '';
     const _violations = _gatherManualRuleViolations(p, {
       physId, date, site:siteName, shift:shift||'1st', sub,
       kind:'ir-shift', shiftKey:'', ym:date.slice(0,7), irGroup:p.irGroup||'',
@@ -709,6 +711,7 @@ function _aiExecuteTool(name, input) {
     const changes = [];
     if(drFte!==undefined){ p.drFte=Math.max(0,Math.min(1,+drFte)); changes.push(`drFte=${p.drFte}`); }
     if(irFte!==undefined){ p.irFte=Math.max(0,Math.min(1,+irFte)); changes.push(`irFte=${p.irFte}`); }
+    const _grpWas = p.irGroup || '';
     if(irGroup!==undefined){ p.irGroup = irGroup==='none'?null:irGroup; changes.push(`irGroup=${p.irGroup||'(none)'}`); }
     // Call pools (rs-v136): ranked list of the OTHER IR groups; re-normalized when the primary group changes.
     if(Array.isArray(irCallPools) || (irGroup!==undefined && Array.isArray(p.irCallPools))){
@@ -738,7 +741,9 @@ function _aiExecuteTool(name, input) {
     }
     triggerSave();
     if(document.getElementById('page-physicians')?.classList.contains('on') && typeof renderPhysicians==='function') renderPhysicians();
-    return { ok:true, message:`Updated ${p.last}, ${p.first}: ${changes.join(', ')||'no changes'}.` };
+    // rs-v152: nothing moves by itself; shifts now at another group's site on their call days are named
+    const _dgN = (p.irGroup || '') !== _grpWas ? _irDayGroupRows({ ids:[p.id], pairedOnly:true }).rows.length : 0;
+    return { ok:true, message:`Updated ${p.last}, ${p.first}: ${changes.join(', ')||'no changes'}.${_dgN ? ` ${_dgN} future workday(s) on their call days are still with the other group; the IR Shift Builder page offers to move them.` : ''}` };
   }
 
   if(name === 'add_physician_site_rule'){

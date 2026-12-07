@@ -306,9 +306,9 @@ test('time off: picked weeks in a row are one vacation, with the same end in eve
 test('Notes: what a person typed, not the marks of the app\'s own tools, nor why a colleague is away', async ({ page }) => {
   await start(page);
   expect(await page.evaluate(() => ['Auto', 'Quick assign', 'Auto home-fill', 'Auto (with call)', 'Auto-paired with IR call (holiday-sync)', 'Auto: IR unscheduled', 'Auto: cross-group IR fill (South→North)', 'Auto (covering North)', 'Auto-lottery (balanced)',
-    'MCF (cross-group)', 'VP|2026|42|Wk42', 'Imported: pick SMITH - 1', 'Imported: Smith (2)'].map(_psNote).join(''))).toBe('');
-  expect(await page.evaluate(() => ['VP|2026|42|Wk42 family trip', 'Auto; call me first', 'Imported: pick Smith; back Friday', 'Auto accident recovery', 'Claimed (Sat only)', 'Auto (sick cover for Ellis, Kendall)'].map(_psNote)))
-    .toEqual(['family trip', 'call me first', 'back Friday', 'Auto accident recovery', 'Claimed (Sat only)', 'cover for Ellis, Kendall']);
+    'MCF (cross-group)', 'VP|2026|42|Wk42', 'Imported: pick SMITH - 1', 'Imported: Smith (2)', 'Auto (on-call)', 'Auto (cross-group fill-in)', 'Auto-fill (Home→Proc)', 'Rebalanced', 'Rebalanced (on-call)', 'Reassigned by hand', 'Reassigned by hand (on-call)'].map(_psNote).join(''))).toBe('');
+  expect(await page.evaluate(() => ['VP|2026|42|Wk42 family trip', 'Auto; call me first', 'Imported: pick Smith; back Friday', 'Auto accident recovery', 'Claimed (Sat only)', 'Auto (sick cover for Ellis, Kendall)', 'Reassigned by hand · Stone clinic', 'Rebalanced budget talk'].map(_psNote)))
+    .toEqual(['family trip', 'call me first', 'back Friday', 'Auto accident recovery', 'Claimed (Sat only)', 'cover for Ellis, Kendall', 'Stone clinic', 'Rebalanced budget talk']);
 });
 
 test('calendar, list, totals and Excel say the same thing, and the totals are the app\'s own counts', async ({ page }) => {
