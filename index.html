@@ -180,6 +180,13 @@ body[data-theme="dark"]{
   --ev-open-bg:#2c2c2e;--ev-open-fg:#a0a0a8;--ev-open-bd:#48484a;
   --ev-wknd-bg:#161510;
 }
+/* rs-v153: the short names are resolved on :root, so the block above never reached them: white cards, white dialogs
+   and near-white text on them. Asked for again on body. Screen only: paper stays black on white. */
+@media screen{body[data-theme="dark"]{
+  --bg:var(--color-bg);--bg2:var(--color-surface);--bg3:var(--color-surface-2);--bg4:var(--color-surface-3);
+  --txt:var(--color-text-primary);--txt1:var(--color-text-primary);--txt2:var(--color-text-secondary);--txt3:var(--color-text-tertiary);
+  --bdr:var(--color-border);--bdr2:var(--color-border-strong);--sh:var(--elev-1);--sh2:var(--elev-2);color-scheme:dark;
+}}
 
 /* @TOKENS_END */
 body{font-family:'Georgia',serif;background:var(--bg);color:var(--txt);font-size:13px;line-height:1.55;min-height:100vh}
@@ -726,6 +733,7 @@ body{line-height:calc(1.4 * var(--user-density, 1))}
     padding:10px 12px;border-radius:var(--rl);background:var(--bg2);border:1px solid var(--bdr);
   }
   .cal-day.other{display:none}
+  .cal-grid .cal-day.other{display:block;visibility:hidden}   /* a 7-column month: blank days keep the dates under their weekday */
   .cal-day .cal-date{
     font-size:13px;font-weight:700;color:var(--txt2);margin-bottom:6px;
     display:flex;justify-content:space-between;align-items:baseline;
@@ -4238,6 +4246,7 @@ tbody tr:hover{background:var(--bg3)}
         <select id="irsa-period" onchange="_irsaTogglePeriodInputs()">
           <option value="H1">H1 (Jan &ndash; Jun)</option>
           <option value="H2">H2 (Jul &ndash; Dec)</option>
+          <option value="year">Full year (Jan &ndash; Dec)</option>
           <option value="month">Single month</option>
           <option value="semi-1">1st half of month (1st – 15th)</option>
           <option value="semi-2">2nd half of month (16th – end)</option>
@@ -4268,7 +4277,7 @@ tbody tr:hover{background:var(--bg3)}
     </div>
   </div>
   <div class="note ni mb8" >
-    Distributes configured IR shift slots to available physicians by FTE quota and ~<span id="irsa-anc-target">70</span>% anchor compliance over a 6-month period. On-call physicians are prioritised for a shift on their call day.
+    Distributes configured IR shift slots to available physicians by FTE quota and ~<span id="irsa-anc-target">70</span>% anchor compliance over the period you pick. On-call physicians are prioritised for a shift on their call day.
   </div>
   <div id="irsa-box"><p class="txt3">Select a month and click Preview.</p></div>
 </div>
@@ -14205,13 +14214,19 @@ function _audit(action, detail){
 // ring keeps the whole cfg while saves strip its secrets), the newest part —
 // only a hint for interning, never read for correctness.
 var _serLast = Object.create(null);
+// rs-v153: Postgres refuses a NUL or half an emoji (a paste, a text cut off in the middle of one), so one such
+// character in a name or a note made every later save fail. JSON.stringify writes both as an escape, and only these
+// two are left out; text without them comes back as it is.
+function _serClean(t){
+  return t === undefined || t.indexOf('\\u') < 0 ? t : t.replace(/\\(?:u(0000|d[89a-f][0-9a-f]{2})|[^])/g, (m, bad) => bad ? '' : m);
+}
 function _serPart(v, slot){
   const prev = slot ? _serLast[slot] : undefined;
   let part;
   if(Array.isArray(v) && v.length){
     part = _serArrPart(v, (prev && typeof prev === 'object') ? prev : null);
   } else {
-    const t = JSON.stringify(v);
+    const t = _serClean(JSON.stringify(v));
     if(t === undefined) return undefined;            // JSON.stringify drops the key too
     part = (typeof prev === 'string' && prev === t) ? prev : t;
   }
@@ -14225,7 +14240,7 @@ function _serArrPart(v, prev){
   let sameIds = !!(pIds && pIds.length === n);
   for(let i = 0; i < n; i++){
     const r = v[i];
-    const t = JSON.stringify(r);
+    const t = _serClean(JSON.stringify(r));
     tx[i] = (t === undefined) ? 'null' : t;            // as JSON.stringify writes it in an array
     if(ids){
       let sid;
@@ -14270,6 +14285,13 @@ function _serSame(a, b){
   for(let i = 0; i < a.tx.length; i++) if(a.tx[i] !== b.tx[i]) return false;
   return true;
 }
+// The same data, whatever the key order (the same characters, so a text of another length needs no look inside).
+function _serSameData(a, b){
+  const sorted = t => JSON.stringify(JSON.parse(t), (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(q => [q, v[q]])) : v);
+  const same = (x, y) => x === y || (x.length === y.length && sorted(x) === sorted(y));
+  if(typeof a === 'string' || typeof b === 'string') return typeof a === typeof b && same(a, b);
+  return a.tx.length === b.tx.length && a.tx.every((x, i) => same(x, b.tx[i]));
+}
 // A value back from its part. `cur`/`live` (optional): the part of what is on
 // screen now and the live value it was taken from — array elements whose text
 // did not change are kept as they are, so only what differs is parsed.
@@ -14291,7 +14313,7 @@ function _serRestoreValue(p, cur, live){
 
 /* ═══════════════════════════════════════════════════════════════════════
    UNDO / REDO RING
-   Snapshots the persisted slice of S before each save fires. Cmd/Ctrl+Z
+   One entry per step: the persisted slice of S BEFORE the step. Cmd/Ctrl+Z
    pops the ring and restores. Bounded at 30 entries.
    Doesn't snapshot driveTimes (huge) or chat (privacy) — those are
    persistence-only fields where a "rewind" doesn't make sense.
@@ -14303,9 +14325,14 @@ let _undoStack = [];
 let _redoStack = [];
 let _undoSuppressNext = false;  // set when we apply an undo, so the resulting save doesn't snapshot itself
 
-let _undoLastSnapAt = 0;
-let _undoPreEntry = false;   // rs-v146: the entry being taken holds the state BEFORE an operation (_holUndoBegin), or
-                             // a load's baseline — either way the end state of the holiday operation below it
+// rs-v153: one press of Undo takes back one step. A save is asked for AFTER the first write of an edit, so the state
+// before the edit has to be known already: it is _undoNow, taken when the step before it ended (_undoSettle). The ring
+// held the state after that first write, so the first Undo put back what was on screen and the second one worked.
+// A step takes in every save until none was asked for in 500 ms (a bulk operation asks once per row). It also ends
+// at the user's next click or key press, when its save is sent, when a bulk operation begins, and when Undo is pressed.
+let _undoNow = null;         // the state when the last step ended
+let _undoLastSnapAt = 0;     // last save asked for in the step being made; 0: no step is being made
+let _undoTimer = null;
 // The schedule-shaped part of S (no caches, nothing derived), as compact texts.
 const _UNDO_SNAP_KEYS = ['physicians','sites','drSubs','irSubs','irGroups','vacations',
   'drShifts','weekendCalls','irShifts','irCalls','holidays','openShifts',
@@ -14335,31 +14362,43 @@ function _undoMakeSnap(parts){
   }
   return snap;
 }
+// Would going back to `snap` change nothing? (now: the current state, or the state after the step.) The next free id
+// alone is no change. anyOrder: nor is the key order inside a record.
+function _undoSame(snap, now, anyOrder){
+  const a = snap._parts, b = now._parts;
+  for(const k in a) if(k !== 'nextId' && (b[k] === undefined || !(_serSame(a[k], b[k]) || (anyOrder && _serSameData(a[k], b[k]))))) return false;
+  return true;
+}
+function _undoSettle(){
+  clearTimeout(_undoTimer);
+  if(_isRestoring) return;
+  try{ _undoNow = _undoSnapNow(); }
+  catch(e){ if(typeof _logError === 'function') _logError('undo.snapshot', 'Failed to snapshot', e); }
+  _undoLastSnapAt = 0;
+  _updateUndoUI();
+}
+// A step begins: the way back to _undoNow. The first edit after a load uses the load's own entry. own: a bulk
+// operation, which always gets an entry of its own (_holUndoBegin, _toastUndoStep).
+function _undoPush(label, own){
+  let top = _undoStack[_undoStack.length-1];
+  if(own || !top || top.snap._parts.nextId !== _undoNow._parts.nextId || !_undoSame(top.snap, _undoNow)){
+    top = { label, ts: Date.now(), snap: _undoNow };
+    _undoStack.push(top);
+    if(_undoStack.length > _UNDO_MAX) _undoStack.shift();
+  } else { top.label = label; top._used = true; }
+  return top;
+}
+// Every save asked for (triggerSave) comes by here.
 function _undoSnapshot(label){
   if(_isRestoring) return;
   if(_undoSuppressNext){ _undoSuppressNext = false; return; }
-  // AUDIT FIX (2026-07 deep dive): this deep clone ran on EVERY triggerSave —
-  // and _wrapArray fires triggerSave per push/splice, so bulk operations
-  // (auto-assign apply, Excel import) cloned the entire practice state once
-  // PER ROW (O(N²) freeze). Coalesce to one snapshot per user gesture: skip
-  // if the last snapshot is <500ms old. Undo still lands on gesture
-  // boundaries, which is what a user expects to step back through anyway.
-  const _nowSnap = Date.now();
-  if(_nowSnap - _undoLastSnapAt < 500) return;
-  _undoLastSnapAt = _nowSnap;
+  clearTimeout(_undoTimer); _undoTimer = setTimeout(_undoSettle, 500);
+  const going = _undoLastSnapAt;
+  _undoLastSnapAt = Date.now();
+  if(going) return;
   try{
-    const snap = _undoSnapNow();
-    // rs-v146: the entry below is a holiday operation's (the state BEFORE it: one Undo puts it all back). An
-    // ordinary edit after it pushes the state after ITS first write, so the operation's own end state is put
-    // in between first — Undo then steps back over the edit alone, and again over the operation. Without it
-    // the edit and the holiday operation before it were undone together (Redo likewise).
-    const _top = _undoStack[_undoStack.length-1];
-    if(_top && _top._post){
-      if(!_undoPreEntry) _undoStack.push({ label: _top.label, ts: _top._postAt || Date.now(), snap: _top._post });
-      delete _top._post; delete _top._postAt;
-    }
-    _undoStack.push({ label: label || 'edit', ts: Date.now(), snap });
-    if(_undoStack.length > _UNDO_MAX) _undoStack.shift();
+    if(!_undoNow) _undoNow = _undoSnapNow();
+    _undoPush(label || 'edit');
     _redoStack = []; // any new edit invalidates redo history
     _updateUndoUI();
   }catch(e){
@@ -14368,16 +14407,12 @@ function _undoSnapshot(label){
 }
 
 // rs-v138: the undo entry for a load or an update from another device, taken
-// by _applyRemoteData with no save. Ring entries are the state AFTER a change
-// (triggerSave snapshots after the mutation) and Undo steps back to the entry
-// below, so each applied state needs its own entry. The holiday re-sync's
-// needless save used to make one as a side effect; now that an apply that
-// changes nothing saves nothing, without this the first Undo after an update
-// from another device stepped back past that update and saved its removal,
-// and the first edit after a load could not be undone. Updates that arrive
-// with no edit here in between share one entry (the newest), so they cannot
-// fill the ring; entries the re-sync's own repairs pushed during this apply
-// (states partway through the repair; _undoResyncAt) are replaced by it too.
+// by _applyRemoteData with no save. Undo never goes back past it: the states
+// below it lack what the other device saved, and going back to one would save
+// its removal. Updates that arrive with no edit here in between share one entry
+// (the newest). An update that changed nothing Undo covers leaves the steps made
+// here as they are (a colleague's time log or swap request: the server's function
+// writes the whole row back with every record's keys in its own order).
 let _undoResyncAt = 0;   // set when _resyncAllHolidaysCore starts
 function _resetPracticeSession(){
   ++_practiceGeneration;
@@ -14389,7 +14424,8 @@ function _resetPracticeSession(){
   S._remoteSavedAt = S._lastSaved = null;
   S._lastLocalChange = 0;
   _undoStack.length = _redoStack.length = 0;
-  _undoSuppressNext = _undoPreEntry = false;
+  clearTimeout(_undoTimer);
+  _undoSuppressNext = false; _undoNow = null;
   _undoLastSnapAt = _undoResyncAt = 0;
   _serLast = Object.create(null);
   _rsPatch.idx = _rsPatch.src = null;
@@ -14399,20 +14435,40 @@ function _resetPracticeSession(){
 
 function _undoBaseline(){
   if(_isRestoring) return;
-  const since = _undoResyncAt; _undoResyncAt = 0;
-  const prevTop = _undoStack[_undoStack.length-1];
-  _undoLastSnapAt = 0;
-  _undoPreEntry = true; try{ _undoSnapshot('edit'); }finally{ _undoPreEntry = false; }
-  _undoLastSnapAt = 0;   // the next edit here gets its own entry
-  const top = _undoStack[_undoStack.length-1];
-  if(!top || top === prevTop) return;
-  top._baseline = true;
-  for(let i = _undoStack.length - 2; i >= 0; i--){
-    const e = _undoStack[i];
-    if(!(e._baseline || (since && e.ts >= since))) break;
-    _undoStack.splice(i, 1);
+  const since = _undoResyncAt, was = _undoNow; _undoResyncAt = 0;
+  _undoSettle();
+  if(was && _undoStack.length && _undoSame(_undoNow, was, true)){
+    const id = _undoNow._parts.nextId;   // ids taken by the update are never given out again
+    if(+id > +was._parts.nextId) _undoStack.concat(_redoStack).forEach(e => { e.snap._parts.nextId = id; });
+    _undoTop(was); _updateUndoUI();
+    return;
   }
+  // Gone: what the holiday re-sync's own repairs pushed during this apply, and an earlier update nothing was done on.
+  for(let e; (e = _undoStack[_undoStack.length-1]) && ((since && e.ts >= since) || (e._baseline && !e._used));) _undoStack.pop();
+  _undoStack.push({ label: 'edit', ts: Date.now(), snap: _undoNow, _baseline: true });
+  if(_undoStack.length > _UNDO_MAX) _undoStack.shift();
+  _redoStack = [];
   _updateUndoUI();
+}
+// The steps that can be taken back, newest first: down to the last load or update from another device. One that
+// changed nothing Undo covers (a month was locked, say) is no step; the one being made counts.
+function _undoSteps(){
+  const out = [];
+  let after = _undoLastSnapAt ? null : _undoNow;
+  for(let i = _undoStack.length - 1; i >= 0; i--){
+    const e = _undoStack[i];
+    if((!e._baseline || e._used) && !(after && _undoSame(e.snap, after))) out.push(e);
+    if(e._baseline) break;
+    after = e.snap;
+  }
+  return out;
+}
+// The step Undo takes back next, or null. now: the current state; what is no step on top of the ring is dropped.
+function _undoTop(now){
+  let e;
+  while((e = _undoStack[_undoStack.length-1]) && !e._baseline && _undoSame(e.snap, now)) _undoStack.pop();
+  if(e && e._baseline && _undoSame(e.snap, now)) e._used = false;
+  return e && (!e._baseline || e._used) ? e : null;
 }
 
 // cur: a snapshot of the same keys taken just before (the redo/undo entry the
@@ -14449,30 +14505,30 @@ function _undoRestore(snap, cur){
 }
 
 function undoLastEdit(){
-  if(!_undoStack.length){ _flashHint('Nothing to undo'); return; }
-  // Snapshot CURRENT state into redo before reverting.
-  let cur = null;
-  try{
-    cur = _undoSnapNow(Object.keys(_undoStack[_undoStack.length-1].snap));
-    _redoStack.push({ label:'redo', ts:Date.now(), snap: cur });
-    if(_redoStack.length > _UNDO_MAX) _redoStack.shift();
-  }catch(_){}
-  const entry = _undoStack.pop();
-  _undoRestore(entry.snap, cur);
-  _flashHint(`↶ Undone: ${entry.label}`);
+  if(_isRestoring) return;
+  _undoSettle();
+  const now = _undoNow, e = _undoTop(now);
+  if(!e){
+    _flashHint(_undoStack.length > 1 ? 'Nothing to undo since the schedule was last updated from the server' : 'Nothing to undo');
+    _updateUndoUI();
+    return;
+  }
+  if(e._baseline) e._used = false; else _undoStack.pop();
+  _redoStack.push({ label: e.label, ts: Date.now(), snap: now });
+  _undoNow = e.snap;
+  _undoRestore(e.snap, now);
+  _flashHint(`↶ Undone: ${e.label}`);
   _updateUndoUI();
 }
 
 function redoLastEdit(){
   if(!_redoStack.length){ _flashHint('Nothing to redo'); return; }
-  let cur = null;
-  try{
-    cur = _undoSnapNow(Object.keys(_redoStack[_redoStack.length-1].snap));
-    _undoStack.push({ label:'undo', ts:Date.now(), snap: cur });
-    if(_undoStack.length > _UNDO_MAX) _undoStack.shift();
-  }catch(_){}
-  const entry = _redoStack.pop();
-  _undoRestore(entry.snap, cur);
+  if(_isRestoring) return;
+  _undoSettle();
+  const e = _redoStack.pop(), now = _undoNow;
+  _undoPush(e.label);
+  _undoNow = e.snap;
+  _undoRestore(e.snap, now);
   _flashHint('↷ Redone');
   _updateUndoUI();
 }
@@ -14488,7 +14544,8 @@ function _flashHint(msg){
 function _updateUndoUI(){
   const u = document.getElementById('rs-undo-btn');
   const r = document.getElementById('rs-redo-btn');
-  if(u){ u.disabled = !_undoStack.length; u.title = _undoStack.length ? `Undo (${_undoStack.length} step${_undoStack.length===1?'':'s'})` : 'Nothing to undo'; }
+  const n = _undoSteps().length;
+  if(u){ u.disabled = !n; u.title = n ? `Undo (${n} step${n===1?'':'s'})` : 'Nothing to undo'; }
   if(r){ r.disabled = !_redoStack.length; r.title = _redoStack.length ? `Redo (${_redoStack.length})` : 'Nothing to redo'; }
 }
 
@@ -14550,6 +14607,15 @@ document.addEventListener('keydown', (e) => {
     if(e.shiftKey) redoLastEdit(); else undoLastEdit();
   }
 });
+
+// rs-v153: the next click or key press ends the step being made, however soon it comes (a run of quick clicks is one
+// step each). click too: a field left for a button saves on the way there. Text typed into a field, and a key held
+// down, stay one step.
+['pointerdown','click','keydown'].forEach(t => document.addEventListener(t, e => {
+  if(!_undoLastSnapAt || !e.isTrusted || e.repeat) return;
+  if(t === 'keydown' && e.target.matches?.('input,textarea,[contenteditable]') && !/^(Enter|Tab|Arrow)/.test(e.key)) return;
+  _undoSettle();
+}, { capture: true, passive: true }));
 
 /* ═══════════════════════════════════════════════════════════════════════
    DATE-KEYED SHIFT INDEX (perf optimization)
@@ -14894,7 +14960,7 @@ function _modalOpen(opts){
       b.onclick = async () => {
         try{ if(typeof a.run === 'function') await a.run(); }
         catch(e){ console.warn('[_modalOpen] action threw:', e); }
-        if(a.keepOpen !== true) _modalClose();
+        if(a.keepOpen !== true && _modalActive && _modalActive.overlay === overlay) _modalClose();   // not a dialog the answer opened
       };
       foot.appendChild(b);
     });
@@ -15035,7 +15101,7 @@ function triggerSave(){
   if(!_hasUnsavedChanges) _syncNoteDirty();
   _hasUnsavedChanges=true;
   S._lastLocalChange = Date.now(); // used by _applyRemoteData's stale-remote guard
-  // Snapshot for undo. _undoSuppressNext prevents a snapshot when triggerSave
+  // The undo step this save belongs to. _undoSuppressNext: none when triggerSave
   // was itself triggered by an undo/redo restore.
   if(typeof _undoSnapshot === 'function') _undoSnapshot('edit');
   // Debounce: push to Supabase after _TUNE.SAVE_DEBOUNCE_MS of quiet
@@ -15622,7 +15688,7 @@ function _initAuthClient(){
     sb.auth.onAuthStateChange((event,sess)=>{
       if(event==='SIGNED_OUT' && CU){
         console.log('[RS] Auth state changed to SIGNED_OUT — logging out');
-        doLogout();
+        doLogout({ forced: true });
       }
       if(event==='TOKEN_REFRESHED'){
         console.log('[RS] Auth token refreshed silently');
@@ -16002,30 +16068,61 @@ async function doRegister(){
   }
 }
 
-async function doLogout(){
-  // Cancel pending save + attempt one final sync so user's edits aren't lost
-  clearTimeout(_saveTimeout); _saveTimeout=null;
-  if(_hasUnsavedChanges){
-    try{
-      await _pushToSupabase();
-    }catch(e){
-      // Surface failure rather than silently swallowing — user thinks they
-      // logged out cleanly with unsaved changes, but the save failed and
-      // the data is gone. Confirm before tearing down the session.
-      console.warn('[RS] doLogout: final flush failed', e);
-      const proceed = confirm(
-        'A final sync of your unsaved changes failed:\n\n' +
-        '  '+(e?.message||String(e))+'\n\n' +
-        'Logging out anyway will discard those changes. Continue?'
-      );
-      if(!proceed){
-        // Re-arm the regular debounced save so the user can retry from the UI.
-        _hasUnsavedChanges = true;
-        _updateSaveUI('⚠ Final sync failed — try again before logout','var(--red-t)');
-        return;
-      }
-    }
+// rs-v153: the push never throws — it answers false when a save fails or another one is in the air — so signing out
+// offline, or right after an edit made during a save, dropped the edit without a word. Waits for a running save and
+// pushes again, up to `ms`. True when nothing is left to save.
+async function _saveBeforeLogout(ms){
+  let timeUp = false;
+  const limit = new Promise(r => setTimeout(() => { timeUp = true; r(); }, ms));
+  for(let tries = 0; _hasUnsavedChanges && !timeUp;){
+    if(_isSaving || (_saveConflict && _saveConflict.auto)){ await new Promise(r => setTimeout(r, 100)); continue; }
+    if(_saveConflict || tries++ === 3) break;
+    clearTimeout(_saveTimeout);
+    await Promise.race([_pushToSupabase(), limit]);
+    if(_hasUnsavedChanges && _consecutiveSaveFails) break;   // refused or no connection: the retry timer goes on
   }
+  return !_hasUnsavedChanges;
+}
+let _logoutPhase = 0;   // 1: the user's own sign-out is saving or asking, 2: a forced one is saving, 3: the session is ending
+// forced: the session is already over (another tab, an expired or revoked sign-in), so nobody is asked and the last
+// save gets 4 seconds. noSave: the caller just saw that saving does not work.
+async function doLogout({ forced = false, noSave = false } = {}){
+  const mine = forced ? 2 : 1, generation = _practiceGeneration;
+  if(_logoutPhase >= mine) return;
+  _logoutPhase = mine;
+  let saved = !_hasUnsavedChanges;
+  if(!saved && !noSave){
+    if(!forced) _toast('Saving your changes before signing out…', 'info');
+    saved = await _saveBeforeLogout(forced ? 4000 : 10000);
+  }
+  if(!saved && !forced && _logoutPhase === mine && _practiceGeneration === generation){
+    // A save that gets through while the question is open answers it: signed out, nothing lost. "Load latest version"
+    // in the conflict banner only closes it.
+    let late = false, conflict = false;
+    const watch = setInterval(() => {
+      if(_saveConflict && !_saveConflict.auto) conflict = true;
+      if(!_hasUnsavedChanges){ late = !conflict; _modalClose(); }
+    }, 200);
+    const leave = await _modalConfirm({
+      title: 'Sign out without saving?',
+      body: 'Your last changes are not saved. If you sign out now, they are lost.\n\n' + (_saveConflict
+        ? 'Another tab or device saved the schedule first, so the app cannot save them by itself. Stay signed in to save a copy with 💾 in the toolbar or to load the latest version.'
+        : 'Stay signed in and the app keeps trying to save them.'),
+      cancelLabel: 'Stay signed in', okLabel: 'Sign out anyway', danger: true,
+    });
+    clearInterval(watch);
+    if(!leave && !late){ if(_logoutPhase === mine) _logoutPhase = 0; return; }
+    saved = true;   // their choice: no notice on the sign-in page
+  }
+  if(_logoutPhase !== mine) return;
+  if(!forced && _practiceGeneration !== generation){ _logoutPhase = 0; return; }   // they switched practice instead
+  _logoutPhase = 3;
+  try{ await _endSession(); } finally { _logoutPhase = 0; }
+  if(!saved) showErr('You were signed out before your last changes were saved. Check the schedule after you sign in.');
+}
+async function _endSession(){
+  clearTimeout(_saveTimeout); _saveTimeout=null;
+  _modalClose();
   _clearPrivateChat();
   // Tear down realtime + polling
   if(_realtimeSub){ try{ await _realtimeSub.unsubscribe(); }catch(e){} _realtimeSub=null; }
@@ -16284,6 +16381,7 @@ async function launchApp(){
       if(si){si.textContent='Offline mode — use 💾 Save File';si.style.color='var(--txt3)';
         setTimeout(()=>{if(si)si.textContent='';},4000);}
     }
+    if(!_undoNow) _undoSettle();   // no saved copy was loaded: the first edit can be undone all the same
     renderDash();
     // If the URL has a `#/<page>` deep-link, route to it now that
     // boot is past the auth gate. No-op when the hash is empty,
@@ -16926,7 +17024,6 @@ function _applyRemoteData(d, replaceDraft=false){
   } catch(e) {
     console.warn('[RS] Holiday auto-sync skipped:', e.message||e);
   }
-  try{ if(typeof _undoBaseline === 'function') _undoBaseline(); }catch(_){} // rs-v138: undo entry for this state, no save
 
   // #17 canonical cutover: swaps/acks live in rs_* tables, not the blob — but
   // every mutation RPC still bumps the blob's savedAt, so this apply (poll,
@@ -16951,6 +17048,7 @@ function _applyRemoteData(d, replaceDraft=false){
     // before an admin opens Site Management (which persists the normalization).
     if(typeof _ssNormalizeGlobalSlots === 'function') _ssNormalizeGlobalSlots(false);
   }catch(_){}
+  try{ if(typeof _undoBaseline === 'function') _undoBaseline(); }catch(_){} // rs-v138: undo entry for this state, no save
   return true;
 }
 
@@ -17036,7 +17134,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v152';
+const _SW_VERSION = 'rs-v153';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18069,6 +18167,14 @@ function isSoldBackDate(physId, date){
 }
 
 /* rs-v111: removed dead fn soldBackDays — verified zero references (live sibling isSoldBackDate retained). */
+
+// The days of a DR weekend call the holder works: Saturday and Sunday, or the one day of a half weekend (covDay).
+function _wkCallDays(w){
+  const sat = w.satDate || w.date || '', sun = w.sunDate || (sat && addDays(sat, 1));
+  return (w.covDay && [sat, sun].includes(w.covDay) ? [w.covDay] : [sat, sun]).filter(Boolean);
+}
+// The hours of a call claimed for part of a day (" 07:00–12:00"), else ''.
+function _wkCallHours(w){ return w.covFrom && w.covTo ? ` ${w.covFrom}–${w.covTo}` : ''; }
 
 function vacDays(pid){
   const d=new Set();
@@ -19530,6 +19636,14 @@ function _confirmIrCallMax(p, kind, date){
   return confirm(`${p.last} already has ${have} IR ${kind==='weekend'?'weekend':'weekday'} call${have===1?'':'s'} in ${year}. Their maximum is ${max} (Settings maximum × ${_cfteHasRows(p)?'call FTE':'FTE'}${fr<1?' × part of the year on staff':''}).\n\nAdd anyway?`);
 }
 
+// rs-v153: an IR call given by hand to somebody on vacation is asked about, as a shift or a DR weekend call is:
+// the day of a weekday call, Friday to Monday of a weekend call.
+function _confirmIrCallVacation(p, callType, date, verb){
+  if(!p || !date) return true;
+  const wk = callType === 'weekend', vd = vacDays(p.id), off = (wk ? [0, 1, 2, 3] : [0]).map(i => addDays(date, i)).find(d => vd.has(d));
+  return !off || confirm(`${pname(p.id)} is on vacation on ${off}${wk ? `, during this weekend call (${date} to ${addDays(date, 3)})` : ''}. ${verb} anyway?`);
+}
+
 // Call FTE by group (rows): the group's CALL FTE on staff across a run of months — each member's call FTE in
 // g, day-weighted over the months' calendar days (start date counted). With nobody holding rows this is
 // _irGroupFteOnStaff (IR FTE in the primary group), number for number; that one stays the DAILY-WORK figure
@@ -20022,7 +20136,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v152';
+const _RS_HTML_BUILD = 'rs-v153';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -20980,7 +21094,7 @@ function renderMySched(){
       (c.callType==='daily' && c.date === ds) ||
       (c.callType==='weekend' && (ds === c.date || ds === addDays(c.date,1) || ds === addDays(c.date,2) || ds === addDays(c.date,3)))
     ));
-    const dWk = (S.weekendCalls||[]).filter(w => w.physId === p.id && (w.satDate === ds || w.sunDate === ds));
+    const dWk = (S.weekendCalls||[]).filter(w => w.physId === p.id && _wkCallDays(w).includes(ds));   // a half weekend: only the day held
     const dHol = (S.holidays||[]).filter(h => h.physId === p.id && h.date === ds);
     const dVac = vacSetHas(ds);
     next7.push({ds, dShifts, dIRSh, dIRC, dWk, dHol, dVac});
@@ -21001,7 +21115,7 @@ function renderMySched(){
           d.dShifts.forEach(s => items.push(`${escHtml(s.shift)} · ${escHtml(s.site||'—')}${s.sub?' · '+escHtml(s.sub):''}`));
           d.dIRSh.forEach(s => items.push(`IR ${escHtml(s.shift)} · ${escHtml(s.site||'—')}`));
           d.dIRC.forEach(c => items.push(`IR ${c.callType==='weekend'?'Weekend':'Daily'} call${_isHolidaySyncedCall(c)?` — holiday call (${escHtml(_holCallHolidayName(c))})`:''}`));
-          d.dWk.forEach(_ => items.push('DR Weekend call'));
+          d.dWk.forEach(w => items.push('DR Weekend call' + escHtml(_wkCallHours(w))));
           d.dHol.forEach(h => items.push(`Holiday: ${escHtml(h.name||'')}`));
           if(d.dVac) items.push('Vacation / Time off');
           if(!items.length) items.push('Off');
@@ -21016,6 +21130,7 @@ function renderMySched(){
   html += next7Html;
 
   const cells=buildCal(ym);
+  const wkGrid=S.weekendCalls.filter(w=>w.physId===p.id&&_wkCallDays(w).some(d=>d.startsWith(ym)));   // a Sunday on the 1st too
   const today=fmtDate(new Date());
   const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const shiftsByDate={};
@@ -21113,12 +21228,11 @@ function renderMySched(){
         </div>`;
       }
     });
-    wk.forEach(w=>{
-      const sat=w.satDate||w.date;const sun=w.sunDate||addDays(sat,1);
-      if(c.date===sat||c.date===sun){
+    wkGrid.forEach(w=>{
+      if(_wkCallDays(w).includes(c.date)){
         evs+=`<div class="ev ewk" title="Weekend Call @ ${escHtml(w.site||'')}">
           <div style="font-weight:700;font-size:11px">📞 Wknd Call</div>
-          <div style="font-size:9px;opacity:.7">${escHtml((w.site||'').split(' ')[0])}</div>
+          <div style="font-size:9px;opacity:.7">${escHtml((w.site||'').split(' ')[0]+_wkCallHours(w))}</div>
         </div>`;
       }
     });
@@ -21206,7 +21320,7 @@ function renderMySched(){
   const _wkRange = ds => ds >= _listSunISO && ds <= _listSatISO;
   const allEvts=[
     ...(S.drShifts||[]).filter(s => s.physId===p.id && _wkRange(s.date) && s.shift!=='Home' && !s.autoHome).map(s=>({date:s.date,type:s.shift+' Shift',site:s.site,detail:[s.sub||'—',s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '),col:'tb'})),
-    ...(S.weekendCalls||[]).filter(w => w.physId===p.id && (_wkRange(w.satDate||'') || _wkRange(w.sunDate||''))).map(w=>({date:w.satDate||w.date,type:'Weekend Call',site:w.site,detail:w.sub||'—',col:'tg'})),
+    ...(S.weekendCalls||[]).filter(w => w.physId===p.id && _wkCallDays(w).some(_wkRange)).map(w=>({date:_wkCallDays(w)[0],type:'Weekend Call'+_wkCallHours(w),site:w.site,detail:w.sub||'—',col:'tg'})),
     ...(S.irCalls||[]).filter(i => i.physId===p.id && _wkRange(i.date) && !_isHolidaySyncedCall(i)).map(i=>({date:i.date,type:'IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:i.irGroup||'—',col:'tt'})),
     // rs-v144: holiday IR call, labelled as such (a Fri→Mon record whose Friday or Monday falls in this week)
     ...(S.irCalls||[]).filter(i => i.physId===p.id && _isHolidaySyncedCall(i) && (_wkRange(i.date) || (i.callType==='weekend' && _wkRange(addDays(i.date,3))))).map(i=>({date:i.date,type:'Holiday call: IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:_holCallHolidayName(i)+' · '+(i.irGroup||'—'),col:'tp'})),
@@ -21253,7 +21367,7 @@ function _mySchedDayEvents(physId, dateISO){
     }
   });
   (S.weekendCalls||[]).forEach(w => {
-    if(w.physId===physId && (w.satDate===dateISO || w.sunDate===dateISO)) out.weekendCalls.push(w);
+    if(w.physId===physId && _wkCallDays(w).includes(dateISO)) out.weekendCalls.push(w);
   });
   (S.holidays||[]).forEach(h => { if(h.physId===physId && h.date===dateISO) out.holidays.push(h); });
   (S.vacations||[]).forEach(v => {
@@ -21286,7 +21400,7 @@ function _renderMySchedDayView(focusISO, phys, visible){
     rows.push({icon: s.shift==='Home'?'🏠':'🩺', kind:'IR ' + (s.shift||''), site: s.site||'—', detail: [s.sub||'', s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '), color:'tt', time: t});
   });
   e.irCalls.forEach(c => rows.push({icon:'📟', kind:`IR ${c.callType||'daily'} call`, site: c.site||'—', detail: (c.irGroup||'—')+(_isHolidaySyncedCall(c)?` · holiday call (${_holCallHolidayName(c)})`:''), color:'tt'}));
-  e.weekendCalls.forEach(_ => rows.push({icon:'📟', kind:'DR Weekend call', site:'—', detail:'—', color:'tg'}));
+  e.weekendCalls.forEach(w => rows.push({icon:'📟', kind:'DR Weekend call'+_wkCallHours(w), site:'—', detail:'—', color:'tg'}));
   e.holidays.forEach(h => rows.push({icon:'🎉', kind:'Holiday', site:'—', detail: h.name||'—', color:'tp'}));
   if(e.vacation) rows.push({icon:'🏖', kind:'Vacation / Off', site:'—', detail:'—', color:'tr'});
   const card = `<div id="mysched-day-section" style="display:${visible?'block':'none'}">
@@ -21332,7 +21446,7 @@ function _renderMySchedWeekView(focusISO, phys, visible){
           ev.shifts.forEach(s => items.push({txt: (s.shift==='Home'?'🏠 ':'') + (s.shift||'') + (s.site?' · '+s.site.split(' ')[0]:''), cls: s.shift==='1st'?'e1':s.shift==='2nd'?'e2':s.shift==='3rd'?'e3':'ehome'}));
           ev.irShifts.forEach(s => items.push({txt:'IR ' + (s.shift==='Home'?'🏠':s.shift||'') + (s.site?' · '+s.site.split(' ')[0]:''), cls:'eir'}));
           ev.irCalls.forEach(c => items.push({txt:'📟 ' + (c.callType==='weekend'?'Wknd':'Daily') + ' call', cls:'ewk'}));
-          ev.weekendCalls.forEach(_ => items.push({txt:'📟 DR Wknd', cls:'ewk'}));
+          ev.weekendCalls.forEach(w => items.push({txt:'📟 DR Wknd'+_wkCallHours(w), cls:'ewk'}));
           ev.holidays.forEach(h => items.push({txt:'🎉 ' + (h.name||'').slice(0,10), cls:'ehol'}));
           if(ev.vacation) items.push({txt:'🏖 Off', cls:'evac'});
           return `<div class="cal-day${isToday?' today':''}${isWknd?' wknd':''}" style="min-height:96px;padding:6px;cursor:pointer" onclick="mySchedSetFocus('${ds}'); mySchedSetView('day')">
@@ -25963,8 +26077,8 @@ function _myEventsInRange(startISO, endISO){
       ...t,
     });
   });
-  (S.weekendCalls||[]).filter(w => w.physId===myId && (inRange(w.satDate) || inRange(w.sunDate) || inRange(w.date))).forEach(w => {
-    [w.satDate, w.sunDate, w.date].filter(Boolean).filter((v,i,a)=>a.indexOf(v)===i).forEach(d => {
+  (S.weekendCalls||[]).filter(w => w.physId===myId).forEach(w => {
+    _wkCallDays(w).forEach(d => {
       if(!inRange(d)) return;
       events.push({
         uid: `wk-${w.id}-${d}@radscheduler`,
@@ -28988,7 +29102,12 @@ function _toastUndoDelete(label, undoFn){
     if(typeof _toast === 'function') _toast(label, 'ok');
     return;
   }
-  _toastAction(label, 'Undo', undoFn, 'info');
+  // rs-v153: not once the practice was switched or someone else signed in; it would put the record in their schedule.
+  const generation = _practiceGeneration;
+  _toastAction(label, 'Undo', () => {
+    if(_practiceGeneration === generation) undoFn();
+    else _toast('Not undone: a different schedule is open now.', 'warn');
+  }, 'info');
 }
 
 function deleteIRShift(id){
@@ -32964,7 +33083,7 @@ function suggestSwapPartners(kind, shiftId, limit){
     if(requireIR && (p.irFte || 0) <= 0) return;
     // On vacation that date?
     const onVac = (S.vacations || []).some(v => v.physId === p.id && v.start <= date && v.end >= date);
-    if(onVac) return;
+    if(onVac || !_physStartedBy(p, date)) return;   // rs-v153: nor anyone who has not started yet
     // Already has a shift / call that date?
     const conflict = (S.drShifts || []).some(s => s.physId === p.id && s.date === date)
                   || (S.irCalls  || []).some(c => c.physId === p.id && c.date === date)
@@ -35106,6 +35225,7 @@ function _aiExecuteTool(name, input) {
       if(kind === 'ir' && (p.irFte || 0) <= 0 && p.role !== 'MIXED') return false;
       // Vacations: drop anyone off that day
       if((S.vacations || []).some(v => v.physId === p.id && v.start <= date && v.end >= date)) return false;
+      if(!_physStartedBy(p, date)) return false;   // rs-v153: not on staff yet
       // Already busy on a different shift that day
       if(kind === 'dr' && (S.drShifts || []).some(s => s.physId === p.id && s.date === date && s.shift !== 'Home')) return false;
       if(kind === 'ir' && (S.irShifts || []).some(s => s.physId === p.id && s.date === date && s.shift !== 'Home')) return false;
@@ -42300,6 +42420,8 @@ function _predictiveSuggestions(){
   // for "heaviest". Filter to physicians with FTE > 0 in the relevant
   // role so we don't suggest people who don't carry that load.
   const phys = (S.physicians || []).filter(p => p.drFte > 0 || p.irFte > 0);
+  // rs-v153: nobody who has not started yet is due (no call behind them, so they came out as the most overdue).
+  const due = phys.filter(p => _physStartedBy(p, fmtDate(new Date())));
   const fmtPhys = (p, label, value, extra) => ({
     physId: p.id,
     name: pname(p.id),
@@ -42309,7 +42431,7 @@ function _predictiveSuggestions(){
     extra,
   });
   // Weekend-call due: sort phys with drFte > 0 by ASC weekend count (least lately).
-  const weekendCallDue = phys
+  const weekendCallDue = due
     .filter(p => p.drFte > 0)
     .map(p => {
       const s = stats[p.id] || { wknd:0, lastWknd:'' };
@@ -42318,7 +42440,7 @@ function _predictiveSuggestions(){
     .sort((a, b) => a.value - b.value)
     .slice(0, 8);
   // Holiday due: sort phys by ASC holiday count.
-  const holidayDue = phys
+  const holidayDue = due
     .map(p => {
       const s = stats[p.id] || { hol:0, lastHol:'' };
       return fmtPhys(p, `${s.hol} holiday${s.hol===1?'':'s'}`, s.hol, s.lastHol ? `last: ${s.lastHol}` : 'none in window');
@@ -42609,8 +42731,8 @@ function _renderCalendarListView(){
     (S.irCalls || []).filter(c => c.date === ds || (c.callType==='weekend' && [0,1,2,3].some(o => addDays(c.date, o) === ds))).forEach(c => {
       events.push({ kind:'irc', label:`IR ${c.callType==='weekend'?'Weekend':'Daily'} Call (${c.irGroup||''})`, who: pname(c.physId), tag:'ta' });
     });
-    (S.weekendCalls || []).filter(w => (w.satDate||w.date) === ds || w.sunDate === ds).forEach(w => {
-      events.push({ kind:'wkn', label:`Weekend Call`, who: pname(w.physId), tag:'tg' });
+    (S.weekendCalls || []).filter(w => _wkCallDays(w).includes(ds)).forEach(w => {
+      events.push({ kind:'wkn', label:`Weekend Call${_wkCallHours(w)}`, who: pname(w.physId), tag:'tg' });
     });
     (S.holidays || []).filter(h => h.date === ds).forEach(h => {
       events.push({ kind:'hol', label:`Holiday: ${h.name||''}`, who: pname(h.physId), tag:'tr' });
@@ -46591,11 +46713,11 @@ function exportAllCallWorkbook(yrDefault){
   const HDR = ['From','To','Days','Call','Type','Group / Subspecialty','Site','Physician','Notes'];
   const rows = [];   // [from, to, days, call, type, group/sub, site, physician, notes]
 
-  // DR weekend call (one row per Sat–Sun assignment)
+  // DR weekend call (one row per Sat–Sun assignment; a half weekend has its one day, and is counted by its Saturday)
   (S.weekendCalls||[]).forEach(w => {
-    const sat = w.satDate || w.date; if(!inYr(sat)) return;
-    const sun = w.sunDate || addDays(sat, 1);
-    rows.push([sat, sun, span(sat, sun), 'DR weekend call', (w.wshift||'day')==='swing' ? 'Swing' : 'Day',
+    if(!inYr(w.satDate || w.date)) return;
+    const days = _wkCallDays(w), from = days[0], to = days[days.length-1];
+    rows.push([from, to, span(from, to), 'DR weekend call', ((w.wshift||'day')==='swing' ? 'Swing' : 'Day') + _wkCallHours(w),
       w.sub || 'General', w.site || '', nm(w.physId), w.notes || '']);
   });
   // IR call (weekday, and Fri→Mon weekends recorded on the Friday)
@@ -46699,8 +46821,12 @@ function exportAllCallWorkbook(yrDefault){
     // counted any assignment as held and listed nothing.
     const idleOn = (ct, d) => { const s = _irPlan.get(g + '|' + ct + '|' + d); return s && !s.manned ? s.winner : null; };
     const idleTxt = w => `Held by ${nm(w.physId)} (${w.names.join(', ')}), who has no IR FTE or call FTE now — nobody is on holiday call (Holiday Call tab)`;
-    for(let m = 1; m <= 12; m++) buildCal(`${yr}-${String(m).padStart(2,'0')}`).forEach(c => {
-      if(!c.day) return;
+    // rs-v153: an open holiday slot is listed in its HOLIDAY's year, as the call is once somebody holds it: the weekend
+    // of Fri Jan 1, 2027 is the New Year's of 2026. (Two holidays on one slot: the first definition's year. One whose
+    // Year its date is not in: the calendar year, so that it is on a sheet.)
+    const slotYr = days => { for(const d of days) for(const h of S.holidayDefs||[]) if((h.dates||[]).includes(d) && _irHolSlotsFor(h, g) > 0){ const y = holYr({ name: h.name, year: h.year, date: d }); if(_holdefInSeason(d, +y)) return y; } return days[0].slice(0, 4); };
+    for(let m = 0; m <= 13; m++) buildCal(m === 0 ? `${yr-1}-12` : m === 13 ? `${+yr+1}-01` : `${yr}-${String(m).padStart(2,'0')}`).forEach(c => {
+      if(!c.day || slotYr(c.dow === 5 ? [0, 1, 2, 3].map(i => addDays(c.date, i)) : [c.date]) !== yr) return;
       if(c.dow === 5 && _irHolidayWeekend(c.date, g) && !hhw.has(c.date)){
         const iw = idleOn('weekend', c.date);
         if(iw) open.push([c.date, span(c.date, addDays(c.date, 3)), 'IR holiday weekend', g, idleTxt(iw)]);
@@ -47595,7 +47721,7 @@ function drEffectiveTarget(p, ym){
      'semi-2' → days 16..end of the month
      'H1'     → Jan..Jun of year (IR-only — full half-year sweep)
      'H2'     → Jul..Dec of year
-     'year'   → Jan..Dec of year (IR call auto-assign, rs-v127)
+     'year'   → Jan..Dec of year (IR call auto-assign, rs-v127; IR shifts, rs-v153)
    The helpers below convert a period selection into either:
      • a list of ISO month strings ('YYYY-MM') for multi-month builders, or
      • a day-filter that auto-assign call sites apply to the buildCal output.
@@ -49091,7 +49217,7 @@ function _irPairFollows(old, c, sick){
   if(c.callType === 'weekend') _irResiteTell(p, [d, addDays(d, 3)]);
   else if(d >= _todayLocalISO() && !_awayDays(c.physId).has(d) && !isSoldBackDate(c.physId, d)
     && !(sick && !_hasIRShiftOnDate(c.physId, d) && S.irShifts.some(x => x.physId === old.physId && x.date === d && x.shift !== 'Home' && !_irDayGroupBlock(p, x.site, d, S.irCalls))))
-    s = _ensureIRShiftForCall(c.physId, d, c.irGroup, '', 'reassigned', { resite: true });
+    s = _ensureIRShiftForCall(c.physId, d, c.irGroup, '', 'reassigned', { resite: true, left: old.daily && !sick ? new Set([old.physId + '|' + old.date]) : null });
   return { gone: old.daily && !sick ? _irHandOverShifts(new Set([old.physId + '|' + old.date]), s ? [s] : []) : 0, added: s ? 1 : 0 };
 }
 // A call added or edited by hand: the same move as _irResitePaired, and the admin is told.
@@ -49133,6 +49259,10 @@ function _irSlotsOpened(was, now){
     return n + Math.max(0, Math.min(a[k], need) - (b[k] || 0));
   }, 0);
 }
+// The day shifts a Rebalance of calls makes (got), last first: the second caller of a group (_irSecondCallerSite).
+function _irSplitSecondCallers(got, opts){
+  [...got].reverse().forEach(s => { s.site = _irSecondCallerSite(_physById(s.physId), s.date, s.site, { ...opts, got }); });
+}
 // The same for a Rebalance of calls, before it is applied (every row ticked): a shift made only for an earlier call, at
 // the site of the group their new call is for, moves to their own group (_irResitePaired). Reads only.
 function _irrCallSlotsOpened(rows){
@@ -49142,7 +49272,7 @@ function _irrCallSlotsOpened(rows){
     if(!wk) at.add(a.physId + '|' + a.date);
     if(!p) return;
     const other = _irOtherGroupCalls(p, a.date, call).length;
-    if(!wk && !_hasIRShiftOnDate(p.id, a.date)) got.push({ date: a.date, site: other ? _irPairedShiftSite(p, a.date, '', call)
+    if(!wk && !_hasIRShiftOnDate(p.id, a.date)) got.push({ physId: p.id, date: a.date, site: other ? _irPairedShiftSite(p, a.date, '', call, { alone: true })
       : p.irSitePrim || S.sites.find(s => p.irGroup && s.irGroup === p.irGroup)?.name || '' });   // as applyIRRebalance pairs it
     else if(other) (wk ? [a.date, addDays(a.date, 3)] : [a.date]).forEach(d => _shiftsOnDate('ir', d).forEach(s => {
       const site = s.physId === p.id && _irIsPairedShift(s) && _irDayGroupBlock(p, s.site, d, call) && _irOwnSiteFor(p, s, call);
@@ -49150,6 +49280,9 @@ function _irrCallSlotsOpened(rows){
     }));
   });
   if(!to.size) return 0;
+  { const k = a => `${a.irGroup}|${a.callType}|${a.date}`, re = new Set(rows.map(k)), gone = c => re.has(k(c)) && !_isHolidaySyncedCall(c);
+    _irSplitSecondCallers(got, { calls: (S.irCalls||[]).filter(c => !gone(c)).concat(rows), shifts: S.irShifts.concat(got),
+      left: new Set((S.irCalls||[]).filter(c => c.callType !== 'weekend' && gone(c)).map(c => c.physId + '|' + c.date)) }); }
   const moved = rows.filter(a => a.isSwap && a.callType !== 'weekend' && a.date >= today && !at.has(a.origPhysId + '|' + a.date)), was = new Set(moved.map(a => `${a.origPhysId}|${a.date}|${a.irGroup}`));
   const gone = new Set(_irHandedOver(_irPairedLeft({ keys: new Set(moved.map(a => a.origPhysId + '|' + a.date)),
     gone: new Set((S.irCalls||[]).filter(c => c.callType !== 'weekend' && was.has(`${c.physId}|${c.date}|${c.irGroup}`)).map(c => c.id)) }), got).map(s => s.id));
@@ -49233,7 +49366,8 @@ const _dgN = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
 function _toastUndoStep(msg, entry){
   if(!entry){ _toast(msg, 'ok'); return; }
   _toastAction(`${msg} Undo is also in the ⋯ menu; later, Settings → Backups.`, 'Undo', () => {
-    if(_undoStack[_undoStack.length - 1] === entry) undoLastEdit();
+    _undoSettle();
+    if(_undoTop(_undoNow) === entry) undoLastEdit();
     else _toast('Not undone: something else changed since. Use Undo in the ⋯ menu step by step, or Settings → Backups.', 'warn');
   }, 'ok');
 }
@@ -49317,9 +49451,11 @@ async function _irOfferDayGroupMove(ids){
 // rules, site rules, day conditions, sequence rules, natural-language rules and conference rules wins.
 // rs-v152: on call for another group, a site of that group is not a candidate (_irDayGroupBlock): not the
 // call's, not their primary one. Then their anchor site and the own-group sites open to them come first.
+// rs-v153: unless a colleague of their group on call the same day fills that site (_irSecondCallerSite).
 // Returns '' when none passes. The call must already be in S.irCalls: callDayRulesOk reads it. Reads only.
 // calls: a call for another group about to be given, instead of S.irCalls (_irCallDayGroupBlock).
-function _irPairedShiftSite(p, date, callSite, calls){
+// opts: for _irSecondCallerSite; opts.alone leaves that step out (the caller does it).
+function _irPairedShiftSite(p, date, callSite, calls, opts){
   if(!p || !date) return '';
   const ownG = p.irGroup || '';
   const other = _irOtherGroupCalls(p, date, calls || S.irCalls);
@@ -49342,20 +49478,47 @@ function _irPairedShiftSite(p, date, callSite, calls){
     mine.filter(s => _irSiteOpenTo(p, s)).forEach(s => push(s.name));
   }
   mine.forEach(s => push(s.name));
-  const ym = date.slice(0,7);
   for(const siteName of cands){
     if(other.length && _irDayGroupBlock(p, siteName, date, other)) continue;   // the workday stays in their own group
     if(calls && required.some(r => !_irSameSite(r, siteName))) continue;       // callDayRulesOk does not see a call not given yet
-    const ctx = { physId: p.id, date, site: siteName, shift: '1st', kind: 'ir-shift', irGroup: ownG, shiftKey: 's1', ym, sub: '' };
-    if(!callDayRulesOk(p, ctx)) continue;                              // direction 1: the required site when on call
-    if(!irSiteRuleOk(p, siteName, date)) continue;                     // their site rule allows an IR shift there
-    if(!dayConditionSiteOk(p, siteName, date, 'ir-shift')) continue;   // day-of-week condition
-    if(!sequenceOk(p, date, ym, siteName, '')) continue;               // sequence rule
-    if(!natLangRulesOk(ctx)) continue;                                 // natural-language rule
-    if(!tbRulesOk(p, ctx)) continue;                                   // conference rule
-    return siteName;
+    if(!_irPairedSiteOk(p, siteName, date)) continue;
+    return (required.length || siteName === callSite || (opts && opts.alone)) ? siteName : _irSecondCallerSite(p, date, siteName, opts);
   }
   return '';
+}
+// Do the physician's rules allow the day shift of a weekday call at this site?
+function _irPairedSiteOk(p, siteName, date){
+  const ym = date.slice(0,7), ctx = { physId: p.id, date, site: siteName, shift: '1st', kind: 'ir-shift', irGroup: p.irGroup || '', shiftKey: 's1', ym, sub: '' };
+  return callDayRulesOk(p, ctx)                             // direction 1: the required site when on call
+    && irSiteRuleOk(p, siteName, date)                      // their site rule allows an IR shift there
+    && dayConditionSiteOk(p, siteName, date, 'ir-shift')    // day-of-week condition
+    && sequenceOk(p, date, ym, siteName, '')                // sequence rule
+    && natLangRulesOk(ctx)                                  // natural-language rule
+    && tbRulesOk(p, ctx);                                   // conference rule
+}
+// Two physicians of one group on weekday call the same day (one covers another group's call, or the group has two
+// on call): both day shifts went to the primary site, also when it has one slot that day (IR Slots page). The second
+// one goes to another site of their group that is open to them, allowed by their rules and has a slot left that day;
+// their anchor site first. No such site, or no colleague on call at siteName: siteName. Holidays have no day slots.
+// opts.left: 'physId|date' of those whose call just went to someone else. The shift made only for it fills nothing: it
+// goes when a new holder is at its site (_irHandedOver), so that one stays at siteName when such a shift is there, and
+// takes the site of one before any other open site, one for one (opts.got: the new holders' shifts).
+// opts.calls / opts.shifts: the schedule to judge by (default S). Reads only.
+function _irSecondCallerSite(p, date, siteName, opts){
+  const own = (p && p.irGroup) || '', o = opts || {};
+  if(!own || !siteName) return siteName;
+  const on = new Set((o.calls || S.irCalls || []).filter(c => c && c.date === date && c.callType !== 'weekend').map(c => c.physId));
+  const mate = id => id !== p.id && on.has(id) && (_physById(id) || {}).irGroup === own;
+  if(![...on].some(mate) || isHolidayBlackout(date)) return siteName;
+  const dow = parseDateLocal(date).getDay(), need = n => +(S.irShiftSlots || {})[`${n}|${dow}|1st`] || 0;
+  const all = (o.shifts || S.irShifts || []).filter(s => s.date === date && s.physId !== p.id && (s.shift || '1st') === '1st');
+  const left = s => !!o.left && o.left.has(s.physId + '|' + date) && !on.has(s.physId) && _irIsPairedShift(s);
+  const at = n => all.filter(s => s.site === n && !left(s));
+  const takes = n => all.filter(s => s.site === n && left(s)).length > (o.got || []).filter(s => s.date === date && s.site === n && s.physId !== p.id).length;
+  if(at(siteName).length < need(siteName) || !at(siteName).some(s => mate(s.physId)) || takes(siteName)) return siteName;
+  const open = (S.sites || []).filter(s => (s.irGroup === own || s.irGroup === 'Both') && s.name !== siteName && at(s.name).length < need(s.name)
+    && _irSiteOpenTo(p, s) && !_irDayGroupBlock(p, s.name, date, o.calls || S.irCalls) && _irPairedSiteOk(p, s.name, date));
+  return (open.find(s => takes(s.name)) || open.find(s => s.name === p.anchorSite) || open[0] || { name: siteName }).name;
 }
 
 // Is the site open to this physician for an IR day shift: its anchor / fill-in roster, else their allowed sites
@@ -49376,6 +49539,7 @@ function _irSiteOpenTo(p, site){
 // opts.quiet: a skipped pairing is not audited (the holiday mirror re-checks a call it placed before).
 // opts.resite: a hand-added call for another group moves a shift made for an earlier call to their own
 // group's site (_irResitePaired). Never from the holiday mirror, which also runs on load.
+// opts.left: whose call this was (_irSecondCallerSite).
 function _ensureIRShiftForCall(physId, date, irGroup, callSite, noteSuffix, opts){
   if(!physId || !date) return null;
   if(_hasIRShiftOnDate(physId, date)){     // already paired
@@ -49406,7 +49570,7 @@ function _ensureIRShiftForCall(physId, date, irGroup, callSite, noteSuffix, opts
   // a holiday call's paired shift landed at Riverview against that rule, while every regular call's was
   // at CHN. When no site passes the rules the old choice stands (a daily call always has its shift).
   let _ruled = '';
-  try{ _ruled = p ? _irPairedShiftSite(p, date, callSite) : ''; }catch(_){ _ruled = ''; }
+  try{ _ruled = p ? _irPairedShiftSite(p, date, callSite, null, opts) : ''; }catch(_){ _ruled = ''; }
   // rs-v152: …but never a site of another group they are on call for that day (_irDayGroupBlock).
   const _dayOk = s => (s && !_irDayGroupBlock(p, s, date, S.irCalls)) ? s : '';
   const _own = ownGrp ? S.sites.filter(s => s.irGroup === ownGrp) : [];
@@ -49797,6 +49961,7 @@ function addIRCallFromGrid(sel,date,callType,group){
   if(!_holIRBlockAsk(group,callType==='weekend'?'weekend':'daily',date)){sel.value='';return;}
   const p=S.physicians.find(x=>x.id===physId);
   if(p&&!_confirmBeforeStart(p,[date])){sel.value='';return;}
+  if(!_confirmIrCallVacation(p,callType,date,'Assign')){sel.value='';return;}
   if(p&&!_confirmIrCallMax(p,callType==='weekend'?'weekend':'daily',date)){sel.value='';return;}
   if(callType==='daily'&&S.irCalls.find(ic=>ic.date===date&&ic.irGroup===group&&ic.callType==='daily')){
     _toast('Only 1 daily IR call per group per day. Remove existing first.','warn');sel.value='';return;}
@@ -49862,6 +50027,7 @@ function addIRWeekend(group,fridayDate){
   if(!_holIRBlockAsk(group,'weekend',fridayDate))return;
   const p=S.physicians.find(x=>x.id===physId);
   if(p&&!_confirmBeforeStart(p,[fridayDate]))return;
+  if(!_confirmIrCallVacation(p,'weekend',fridayDate,'Assign'))return;
   if(p&&!_confirmIrCallMax(p,'weekend',fridayDate))return;
   if(S.irCalls.find(ic=>ic.callType==='weekend'&&ic.irGroup===group&&ic.date===fridayDate)){alert('Weekend call already assigned for this group/week.');return;}
   if(isIRCallBlackout(physId,fridayDate)){alert(pname(physId)+' has an IR call blackout covering this weekend.');return;}
@@ -49914,6 +50080,7 @@ function addIRCallManual(){
   // confirm (admin override is by design) so the admin sees if
   // they're stacking call on top of an existing shift.
   { const _np=_physById(physId); if(_np && !_confirmBeforeStart(_np,[date])) return;
+    if(!_confirmIrCallVacation(_np, callType, date, 'Add')) return;
     if(_np && !_confirmIrCallMax(_np, callType==='weekend'?'weekend':'daily', date)) return; }
   if(typeof _physBookingsOnDate === 'function'){
     const datesToCheck = callType === 'weekend'
@@ -50083,6 +50250,8 @@ function saveEditIRCall(id){
      && typeof _holIRBlockAsk === 'function' && !_holIRBlockAsk(_poolNow || '', newType === 'weekend' ? 'weekend' : 'daily', newDate)) return;
   // Start date — checked against the date actually saved (after the Friday snap).
   if(!_confirmBeforeStart(p,[newDate])) return;
+  // Vacation — asked when the call goes to someone, or to a day, it was not on before.
+  if((newPid !== ic.physId || newDate !== ic.date || newType !== ic.callType) && !_confirmIrCallVacation(p, newType, newDate, 'Save')) return;
   // Settings maximum — only when the edit makes the call newly count for this
   // physician, call type and year — or stops being holiday call, which is not
   // counted against the maximum at all.
@@ -51939,7 +52108,50 @@ function previewIRRebalance(){
           gSAsgn.splice(gSAsgn.indexOf(old),1); _rp.of(-1);   // _rulePlan re-reads gSAsgn once it is shorter
           cntS[old.physId]--; plan.failedS.splice(plan.failedS.lastIndexOf(entry.date),1);
           plan.shifts[plan.shifts.indexOf(old)]=_take(entry,p); });
-        _cons=[]; };
+        _cons=[]; _keepCallers(_day); };
+      // The plan entry putting the physician on call that day on entry (counted, in gSAsgn).
+      const _takeOnCall=(entry,callP)=>{
+        const isSwap=!entry._synthetic&&entry.physId!==callP.id;
+        const countsQ=_irsaCountsForQuota(callP,entry);
+        // A reassigned shift gets a note of its own: the previous holder's ('Auto-paired with IR call',
+        // which removeIRCall / _removeHolidayIRCall use to find a call's paired shift) is not true of it.
+        const e={physId:callP.id,date:entry.date,site:entry.site,shift:'1st',slotLabel:entry.slotLabel||'',
+          irGroup:g,sub:entry.sub||'',notes:isSwap?(countsQ?'Rebalanced (on-call)':'Rebalanced (on-call fill-in)'):(entry.notes||'')+(countsQ?'':' (fill-in)'),
+          origPhysId:entry.physId,origId:entry.id,isSwap,callPriority:true,synthetic:!!entry._synthetic};
+        gSAsgn.push(e);
+        if(countsQ){
+          cntS[callP.id]=(cntS[callP.id]||0)+1;
+          if(callP.anchorSite===entry.site) ancS[callP.id]=(ancS[callP.id]||0)+1;
+        }
+        if(isSwap) plan.swapsS++;
+        return e;
+      };
+      // rs-v153: a physician on weekday call who has a shift that day, and can work it, does not lose it. With two of
+      // the group on call (one covers another group's call), the one with no shift took the other's, who could be left
+      // on call without one. At the end of such a day they get their own shift back and the colleague takes the shift
+      // of somebody not on call (or any other exchange that gives both one); with none left for the colleague, the
+      // colleague goes without, as before the rebalance.
+      const _dailyOn={}; S.irCalls.forEach(c=>{ if(c.callType==='daily'&&_gIds.has(c.physId)&&inPeriod(c.date)) (_dailyOn[c.date]=_dailyOn[c.date]||new Set()).add(c.physId); });
+      const _keepCallers=day=>{ const on=_dailyOn[day]; if(!on||on.size<2) return;
+        const ents=gShiftEntries.filter(e=>e.date===day&&!e._synthetic), held=new Set(ents.map(e=>e.physId)), rowOf=e=>gSAsgn.find(a=>a.origId===e.id);
+        ents.forEach(own=>{ const h=gPhys.find(p=>p.id===own.physId);
+          if(!h||!on.has(h.id)||gSAsgn.some(a=>a.physId===h.id&&a.date===day)||!_can(h,own)) return;
+          let seen, moves;
+          // p gets one of the day's shifts, its physician another one, … until free(q): q may go without. Last (back),
+          // a colleague may also return to the shift they hold today though a site list or rule is against it.
+          const place=(p,list,free,back)=>list.some(e=>{ if(seen.has(e)||!(_can(p,e)||back&&e.physId===p.id)) return false; seen.add(e);
+            const q=gPhys.find(x=>x.id===(rowOf(e)||{}).physId); if(!q||!(free(q)||place(q,ents,free,back))) return false;
+            moves.push([e,p]); return true; });
+          const idle=q=>!held.has(q.id);
+          [[q=>!on.has(q.id)],[idle],[idle,true]].some(([free,back])=>{ seen=new Set(); moves=[]; return place(h,[own,...ents],free,back); });
+          moves.forEach(([e,p])=>{ const old=rowOf(e), q=gPhys.find(x=>x.id===old.physId);
+            gSAsgn.splice(gSAsgn.indexOf(old),1); _rp.of(-1);
+            if(old.constrained){ cntS[q.id]--; plan.failedS.splice(plan.failedS.lastIndexOf(day),1); }
+            else if(_irsaCountsForQuota(q,e)){ cntS[q.id]--; if(q.anchorSite===e.site) ancS[q.id]--; }
+            if(old.isSwap) plan.swapsS--;
+            plan.shifts[plan.shifts.indexOf(old)]=_takeOnCall(e,p); });
+        });
+      };
 
       gShiftEntries.forEach(entry=>{
         if(entry.date!==_day){ _closeDay(); _day=entry.date; }
@@ -51955,19 +52167,7 @@ function previewIRRebalance(){
              !_has2ndOr3rdShift(callPhysId,entry.date)&&
              !isSoldBackDate(callPhysId,entry.date)&&
              _irsaEligibleForSlot(callP,entry)&&_freeFor(callP,entry)){
-            const isSwap=!entry._synthetic&&entry.physId!==callPhysId;
-            const countsQ=_irsaCountsForQuota(callP,entry);
-            // A reassigned shift gets a note of its own: the previous holder's ('Auto-paired with IR call',
-            // which removeIRCall / _removeHolidayIRCall use to find a call's paired shift) is not true of it.
-            const e={physId:callPhysId,date:entry.date,site:entry.site,shift:'1st',slotLabel:entry.slotLabel||'',
-              irGroup:g,sub:entry.sub||'',notes:isSwap?(countsQ?'Rebalanced (on-call)':'Rebalanced (on-call fill-in)'):(entry.notes||'')+(countsQ?'':' (fill-in)'),
-              origPhysId:entry.physId,origId:entry.id,isSwap,callPriority:true,synthetic:!!entry._synthetic};
-            plan.shifts.push(e);gSAsgn.push(e);
-            if(countsQ){
-              cntS[callPhysId]=(cntS[callPhysId]||0)+1;
-              if(callP.anchorSite===entry.site) ancS[callPhysId]=(ancS[callPhysId]||0)+1;
-            }
-            if(isSwap) plan.swapsS++;
+            plan.shifts.push(_takeOnCall(entry,callP));
             book();
             return;
           }
@@ -52189,11 +52389,11 @@ function previewIRRebalance(){
     // Call pools: a member covering another pool's call is on call in their own group too (_irsaXPoolOnCall,
     // _irsaOnCallIds), as the builders and Procedure Shifts place them.
     const callOn={}, xOnG={}; groups.forEach(g=>{ callOn[g]=_irsaBuildCallMap(g,months,S.irCalls||[]); xOnG[g]=_irsaXPoolOnCall(g,months,S.irCalls||[]); });
-    // rs-v152: the map holds one physician a day, so on a Monday the weekend caller hides the weekday caller. On a day
-    // somebody of the group is on call for another group (and may need a slot here), a weekday caller on their own
-    // slot counts as on call too, so they are not the one who loses it.
+    // rs-v152: the map holds one physician a day, so on a Monday the weekend caller hides the weekday caller. A weekday
+    // caller on their own slot counts as on call too, so they are not the one who loses it (rs-v153: every such day,
+    // not only one on which somebody of the group is on call for another group).
     const onCall=(p,slot)=>_irsaOnCallIds(callOn[slot.irGroup]||{},xOnG[slot.irGroup],slot.date).indexOf(p.id)>=0
-      ||(!!(xOnG[slot.irGroup]||{})[slot.date]&&slot.holders.includes(p.id)&&_shiftsOnDate('irc',slot.date).some(c=>c.physId===p.id&&c.callType==='daily'));
+      ||(slot.holders.includes(p.id)&&_shiftsOnDate('irc',slot.date).some(c=>c.physId===p.id&&c.callType==='daily'));
     let day=null, dayEntries=[], dayMiss=[];
     // A slot nobody could take when it came up is tried once more at the end of its day (rs-v136): a physician
     // kept free for a slot of theirs later that day that then went to someone else is free by then (e.g. a
@@ -53431,7 +53631,7 @@ async function applyIRRebalance(){
       const _ownG=p?(p.irGroup||''):(a.irGroup||'');   // call pools: the physician's own group's shift
       // rs-v152: on call for another group the workday stays in their own group (_irPairedShiftSite)
       const _other=p&&_irOtherGroupCalls(p,a.date,S.irCalls).length;
-      const site=_other?_irPairedShiftSite(p,a.date):(p?.irSitePrim||(_ownG?(S.sites.find(s=>s.irGroup===_ownG)?.name||''):''));
+      const site=_other?_irPairedShiftSite(p,a.date,'',null,{alone:true}):(p?.irSitePrim||(_ownG?(S.sites.find(s=>s.irGroup===_ownG)?.name||''):''));
       // Call pools (rs-v136): no primary site and no site of their own group (a volunteer with no IR
       // group) — no shift at no site; reported, as the IR call builder's Apply does.
       if(!site){ _procSkipped.push(`${pname(physId)} ${a.date}`); return; }
@@ -53440,6 +53640,7 @@ async function applyIRRebalance(){
       S.irShifts.push(_got[_got.length-1]);
     } else _irResitePaired(S.physicians.find(x=>x.id===physId),a.callType==='weekend'?[a.date,addDays(a.date,3)]:[a.date]);
   });
+  _irSplitSecondCallers(_got,{left:_hadDaily});   // rs-v153: two of one group on call the same day
   // rs-v152: the shift made only for a call that went to someone else goes when that one now works at the same site
   // (both stayed). Slots that lost their physician (_irResitePaired) are named.
   const procShiftsAdded=_got.length, procShiftsRemoved=_irHandOverShifts(_hadDaily,_got), _opened=_irSlotsOpened(_was,S.irShifts);
@@ -54565,15 +54766,17 @@ let _holdefYearTouched = false; // the admin typed a Year — stop filling it in
 function _holdefInSeason(date, yr){
   return date >= `${yr-1}-12-25` && date <= `${yr+1}-01-07`;
 }
-// Season year for a set of dates: a year written in the name ("NY 2027") when
-// every date fits it; else, for a New Year's block — one holding Jan 1 but not
-// the Christmas Day before it, or Dec 31, or days of the first week of January
+// Season year for a set of dates: for a New Year's block — one holding Jan 1 but
+// not the Christmas Day before it, or Dec 31, or days of the first week of January
 // under a New Year's name — the year of its Dec 31, i.e. Jan 1's year minus one
 // (rs-v140: New Year's belongs to the year that is ending; it used to be filed
-// under the January year); otherwise the calendar year most dates fall in (a
-// tie goes to the later year).
+// under the January year), also when a New Year's name carries its January year
+// (rs-v153: "NY 2028" is the New Year's of 2027); a year written in any other name
+// when every date fits it; otherwise the calendar year most dates fall in (a tie
+// goes to the later year).
 function _holdefSeasonYear(dates, name){
   dates = dates || [];
+  if(_holIsNewYear(name) && _holNYEnd(dates, name) != null) return _holNYEnd(dates, name);
   const m = /\b(20\d\d)\b/.exec(name || '');
   if(m && dates.every(d => _holdefInSeason(d, +m[1]))) return +m[1];
   const ny = dates.find(d => String(d).slice(4) === '-01-01');
@@ -55194,39 +55397,30 @@ function _holResyncAfterEdit(physIds){
 }
 // rs-v145 — Physicians → Save and the bulk import, for physicians who hold IR holiday call (not history
 // records): the same mirror, so the next load writes nothing. A regular call it replaces is named.
-// Its writes take no undo snapshot of their own: the caller's triggerSave right after takes the one entry of
-// the save, after them (a snapshot at the mirror's first write held a half-mirrored state).
 function _holResyncForPhys(ids){
   const set=new Set(ids||[]);
   if(!(S.holidays||[]).some(h=>h&&set.has(h.physId)&&_holIsIRPool(h.group)&&!_holIsHistRow(h))) return [];
   _holReplacedRegular=[];
-  const t0=typeof _undoLastSnapAt!=='undefined'?_undoLastSnapAt:0;
-  if(typeof _undoLastSnapAt!=='undefined') _undoLastSnapAt=Date.now();
-  try{ return _holResyncAfterEdit(set); }
-  finally{ if(typeof _undoLastSnapAt!=='undefined') _undoLastSnapAt=t0; }
+  return _holResyncAfterEdit(set);
 }
-// One undo step per holiday operation, holding the state BEFORE its first write (as _holAlignWrite takes
-// it). A save snapshots the state after the first write of a gesture, so an operation that writes calls,
-// shifts and assignments one after another left Undo on a half-applied state: the assignment back without
-// its IR call, the assignments back without their definition (rs-v144).
+// One undo step for a bulk operation, with an entry of its own (_toastUndoStep): the state BEFORE its first write.
 function _holUndoBegin(label){
   _holReplacedRegular=[];   // rs-v144: what THIS operation replaces is what it reports (_holTellReplaced)
-  if(typeof _undoSnapshot!=='function'||typeof _undoStack==='undefined') return null;
-  const top0=_undoStack[_undoStack.length-1];
-  _undoSuppressNext=false; _undoLastSnapAt=0;
-  _undoPreEntry=true; try{ _undoSnapshot(label); }finally{ _undoPreEntry=false; }
-  const top=_undoStack[_undoStack.length-1];
-  return top&&top!==top0?top:null;
+  if(typeof _undoPush!=='function'||_isRestoring) return null;
+  _undoSuppressNext=false; _undoSettle();
+  _undoLastSnapAt=Date.now(); _redoStack=[];
+  const entry=_undoPush(label,true);
+  _updateUndoUI();
+  return entry;
 }
-// rs-v146: the entry also keeps the state the operation ends in (_post), for the next ordinary edit to put on
-// the ring before its own entry (_undoSnapshot).
+// The operation is done. Steps begun while it ran are part of it (not an update from another device). Its step stays
+// open for a moment: the caller's own triggerSave often follows and belongs to it.
 function _holUndoEnd(entry){
   if(!entry||typeof _undoStack==='undefined') return;
   const i=_undoStack.indexOf(entry);
-  if(i>=0&&_undoStack.length>i+1){ _undoStack.splice(i+1); if(typeof _updateUndoUI==='function') _updateUndoUI(); }
-  if(i>=0&&i===_undoStack.length-1&&typeof _undoSnapNow==='function'){
-    try{ entry._post=_undoSnapNow(); entry._postAt=Date.now(); }catch(_){}
-  }
+  if(i>=0&&!_undoStack.slice(i+1).some(e=>e._baseline)) _undoStack.splice(i+1);
+  _undoSettle();
+  _undoLastSnapAt=Date.now(); _undoTimer=setTimeout(_undoSettle,500);
 }
 // What extending the holders of a definition to dates they lack would do (no writes) — the engine behind an
 // added weekend ("Bring existing holidays in line", the official import), a partial holder brought up to the
@@ -55881,8 +56075,12 @@ function submitHolDef(){
   // Year's Day" (or re-filing Christmas Day 2026 under 2027) moved its assignments into
   // the other holiday and left it uncovered (rs-v136). Case aside, as the official import.
   const _hk = s => String(s||'').trim().toLowerCase();
-  const _dup = (!d || _hk(name) !== _hk(d.name) || year !== d.year)
-    ? (S.holidayDefs||[]).find(x => x && (!d || x.id !== d.id) && _hk(x.name) === _hk(name) && +x.year === year) : null;
+  const _same = (!d || _hk(name) !== _hk(d.name) || year !== d.year)
+    ? (S.holidayDefs||[]).filter(x => x && (!d || x.id !== d.id) && _hk(x.name) === _hk(name)) : [];
+  const _dup = _same.find(x => +x.year === year);
+  // rs-v153: a New Year's still filed under its January year ("NY 2028" under 2028) is the same holiday.
+  const _dupNY = !_dup && _holIsNewYear(name) && _same.find(x => (x.dates||[]).some(dt => _holdefDates.includes(dt)));
+  if(_dupNY && !confirm(`"${_dupNY.name}" is already defined, filed under ${_dupNY.year} (${(_dupNY.dates||[]).join(', ')}). This is the same New Year's, filed under ${year}.\n\nOK: save it anyway, as a second holiday on the same days.\nCancel: go back.`)) return;
   if(_dup && !confirm(`"${_dup.name}" ${year} is already defined (${(_dup.dates||[]).join(', ')}).\n\nAssignments are matched to their holiday by name and Year, so two holidays with the same name and Year get mixed up: each counts the other's assignments toward its slots, and Auto-Assign skips the one that looks filled.\n\nOK: save it anyway.\nCancel: go back and change the name or Year.`)) return;
   const hasAnyIRSlots = Object.values(irSlotsByGroup).some(v => v > 0);
   if(!drSlots && !hasAnyIRSlots){
@@ -57149,6 +57347,12 @@ async function previewHolHistImport(input){
     try{
       const wb = XLSX.read(e.target.result, { type:'array' });
       const ws = wb.Sheets[wb.SheetNames[0]];
+      // A CSV cell that is one ISO date ("2024-12-25") was read as midnight UTC, the evening before here: one
+      // day early (rs-v153). Such a cell keeps its text; the other ways to write a date are read as before.
+      if(/\.(csv|tsv|txt)$/i.test(file.name)){
+        const txt = XLSX.read(e.target.result, { type:'array', raw:true }), tws = txt.Sheets[txt.SheetNames[0]];
+        Object.keys(tws).forEach(k => { const t = String((tws[k] && tws[k].v) || '').trim(); if(k[0] !== '!' && /^\d{4}-\d{1,2}-\d{1,2}$/.test(t)) ws[k] = { t:'s', v:t, w:t }; });
+      }
       const aoa = XLSX.utils.sheet_to_json(ws, { header:1, defval:'', raw:false })
         .filter(r => r.some(c => String(c).trim() !== ''));
       if(!aoa.length){ prev.innerHTML = '<div class="note nw">Sheet is empty.</div>'; return; }
@@ -59931,7 +60135,7 @@ function renderSubspecialtyCoverage(){
       ${weeks.map((w, i) => `<th style="padding:4px 2px;color:var(--rs-ink-3);font-weight:400;text-align:center;width:18px" title="${escHtml(w)}">${i+1}</th>`).join('')}
     </tr></thead>
     <tbody>${subs.map(s => `<tr>
-      <td style="padding:4px 6px;font-weight:500;background:white;position:sticky;left:0;z-index:1;border-right:1px solid var(--rs-line)">${escHtml(s)}</td>
+      <td style="padding:4px 6px;font-weight:500;background:var(--bg2);position:sticky;left:0;z-index:1;border-right:1px solid var(--rs-line)">${escHtml(s)}</td>
       ${counts[s].map((n, i) => `<td style="padding:0;text-align:center;width:18px;height:18px;background:${cellColor(n)}" title="Week ${i+1} (${weeks[i]}): ${n} shift${n===1?'':'s'}">${n||''}</td>`).join('')}
     </tr>`).join('')}</tbody>
   </table></div>
@@ -59971,6 +60175,7 @@ function explainShiftAssignment(kind, shiftId){
     // Eligibility: vacation, conflict, FTE category
     const onVac = (S.vacations || []).some(v => v.physId === p.id && v.start <= date && v.end >= date);
     if(onVac){ factors.push({name:'Vacation', score:-1000, detail:'On vacation that day'}); total += -1000; }
+    if(!_physStartedBy(p, date)){ factors.push({name:'Start date', score:-1000, detail:`Does not start until ${_physStartDate(p)}`}); total += -1000; }
     const conflict = (S.drShifts || []).some(s => s.physId === p.id && s.date === date && s.id !== sh.id)
                   || (S.irCalls  || []).some(c => c.physId === p.id && c.date === date && c.id !== sh.id)
                   || (S.weekendCalls || []).some(w => w.physId === p.id && (w.satDate === date || w.sunDate === date) && w.id !== sh.id);
@@ -60183,7 +60388,7 @@ async function generateWidgetPairing(){
     result.innerHTML = `<div style="background:var(--bg2);border-radius:var(--rl);padding:12px;font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;word-break:break-all">
       <div style="font-size:12px;font-weight:700;color:var(--rs-ink);margin-bottom:6px;font-family:inherit">Pairing code for ${escHtml(phys.last)}, ${escHtml(phys.first)}</div>
       <div style="font-size:10.5px;color:var(--rs-ink-3);margin-bottom:8px;font-family:inherit">Expires ${escHtml(exp.slice(0,10))} · ${clampedDays} days from now</div>
-      <code id="wpair-code-out" style="user-select:all;display:block;background:white;color:var(--rs-ink);padding:8px;border-radius:4px;border:1px solid var(--rs-line)">${escHtml(code)}</code>
+      <code id="wpair-code-out" style="user-select:all;display:block;background:var(--bg2);color:var(--rs-ink);padding:8px;border-radius:4px;border:1px solid var(--rs-line)">${escHtml(code)}</code>
       <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap">
         <button class="bp bsm" onclick="navigator.clipboard.writeText(document.getElementById('wpair-code-out').textContent).then(() => _toast?.('Copied to clipboard.', 'ok'))">📋 Copy code</button>
         <button class="bsm" onclick="_emailPairingCode(${physId})">📧 Email to physician</button>
@@ -60399,14 +60604,14 @@ async function generateWidgetInstallKit(){
       <div style="font-size:13px;font-weight:700;color:var(--rs-ink);margin-bottom:4px">🚀 Install kit for ${escHtml(phys.last)}, ${escHtml(phys.first)}</div>
       <div style="font-size:11px;color:var(--rs-ink-3);margin-bottom:14px">Code valid for ${days} days. Hand the kit to the physician via the channel that works (email, Slack DM, in-person).</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
-        <div style="background:white;border:1px solid var(--rs-line);border-radius:var(--rl);padding:14px;text-align:center">
+        <div style="background:var(--bg2);border:1px solid var(--rs-line);border-radius:var(--rl);padding:14px;text-align:center">
           <div style="font-size:36px;line-height:1">🍎</div>
           <div style="font-size:12px;font-weight:600;margin:6px 0 8px">macOS</div>
           ${macUrl
             ? `<a href="${escHtml(macUrl)}" target="_blank" class="bp bsm" style="display:inline-block;text-decoration:none">⬇ Download .dmg</a>`
             : '<div style="font-size:11px;color:var(--red-t,#dc2626)">URL not configured</div>'}
         </div>
-        <div style="background:white;border:1px solid var(--rs-line);border-radius:var(--rl);padding:14px;text-align:center">
+        <div style="background:var(--bg2);border:1px solid var(--rs-line);border-radius:var(--rl);padding:14px;text-align:center">
           <div style="font-size:36px;line-height:1">🪟</div>
           <div style="font-size:12px;font-weight:600;margin:6px 0 8px">Windows</div>
           ${winUrl
@@ -60415,7 +60620,7 @@ async function generateWidgetInstallKit(){
         </div>
       </div>
       <div style="font-size:11px;font-weight:600;color:var(--rs-ink-3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Pairing code (auto-detected from clipboard)</div>
-      <code id="wpair-code-out" style="user-select:all;display:block;background:white;color:var(--rs-ink);padding:10px;border-radius:4px;border:1px solid var(--rs-line);font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;word-break:break-all">${escHtml(code)}</code>
+      <code id="wpair-code-out" style="user-select:all;display:block;background:var(--bg2);color:var(--rs-ink);padding:10px;border-radius:4px;border:1px solid var(--rs-line);font-family:ui-monospace,monospace;font-size:11px;line-height:1.5;word-break:break-all">${escHtml(code)}</code>
       <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
         <button class="bp bsm" onclick="navigator.clipboard.writeText(document.getElementById('wpair-code-out').textContent).then(() => _toast?.('Pairing code copied.', 'ok'))">📋 Copy code</button>
         <button class="bsm" onclick="_emailInstallKit(${physId}, ${days})">📧 Email install kit</button>
@@ -61085,8 +61290,8 @@ function openSickDayCoverage(){
   }
   _modalConfirm({
     title: '🤒 Sick day — redistribute coverage',
-    body: html,
-    confirmLabel: 'Find affected shifts',
+    body: html, bodyHtml: true,
+    okLabel: 'Find affected shifts',
     cancelLabel: 'Cancel',
   }).then(ok => {
     if(!ok) return;
@@ -61107,8 +61312,12 @@ function _processSickDay(physId, fromDate){
     (S.irCalls || []).filter(c => c.physId === physId && c.date === ds).forEach(c =>
       affected.push({ kind:'irCall', id:c.id, date:ds, label:`IR Call (${c.callType || 'weekday'})` }));
   });
+  // Not in this list: DR weekend call, and an IR weekend call that began before today.
+  const wkend = (S.weekendCalls || []).some(w => w.physId === physId && _wkCallDays(w).some(d => dates.includes(d)))
+    || (S.irCalls || []).some(c => c.physId === physId && c.callType === 'weekend' && c.date < fromDate && addDays(c.date, 3) >= fromDate);
+  const wkMsg = wkend ? 'They also hold a weekend call now or in the next days. It cannot be covered here: change it on the calendar.' : '';
   if(!affected.length){
-    if(typeof _toast === 'function') _toast(`${pname(physId)} has no affected shifts in the next 3 days.`, 'info');
+    if(typeof _toast === 'function') _toast(`${pname(physId)} has no shifts to cover in the next 3 days. ${wkMsg}`.trim(), wkend ? 'warn' : 'info');
     return;
   }
   if(typeof _audit === 'function') _audit('sickDay.opened', { physId, dates, affected: affected.length });
@@ -61119,7 +61328,7 @@ function _processSickDay(physId, fromDate){
       <td style="padding:6px 8px">${escHtml(a.date)}</td>
       <td style="padding:6px 8px">${escHtml(a.label)}</td>
       <td style="padding:6px 8px;text-align:right">
-        <button class="bsm" onclick="_suggestSickCover(${physId},${i},${JSON.stringify(a).replace(/"/g,'&quot;')})">🔍 Suggest cover</button>
+        <button class="bsm" onclick="_suggestSickCover(${physId},${i},_sickDayContext.affected[${i}])">🔍 Suggest cover</button>
       </td>
     </tr>`;
   }).join('');
@@ -61127,13 +61336,13 @@ function _processSickDay(physId, fromDate){
   if(typeof _modalAlert === 'function'){
     _modalAlert(`Coverage for ${pname(physId)}`, `
       <p style="font-size:12px;color:var(--txt2);margin:0 0 12px 0">
-        ${affected.length} shift${affected.length===1?'':'s'} in the next 3 days. Pick one to find a replacement.
+        ${affected.length} shift${affected.length===1?'':'s'} in the next 3 days. Pick one to find a replacement.${wkMsg ? ' ' + wkMsg : ''}
       </p>
       <table class="tbl" style="font-size:12px;width:100%"><thead>
         <tr><th>Date</th><th>Shift</th><th></th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
-    `);
+    `, { bodyHtml: true, okLabel: 'Done' });
   } else {
     alert(`Affected shifts for ${pname(physId)}:\n` + affected.map(a => `${a.date}: ${a.label}`).join('\n'));
   }
@@ -61146,21 +61355,48 @@ function _sickDayGroupWhy(p, a){
   if(a.kind === 'irCall') return _irCallDayGroupBlock(p, row.date, row.callType === 'weekend' ? 'weekend' : 'daily', row.irGroup);   // a day shift moves with it here
   return _irTransferDayGroupWhy(p, Object.assign({}, row, { kind: 'ir' }));
 }
+// Who can take the sick colleague's shift or IR call (a: a row of the dialog), by name; those with a note come last.
+function _sickCoverCands(physId, a){
+  const call = a.kind === 'irCall' ? (S.irCalls || []).find(c => c.id === a.id) : null;
+  const wk = !!call && call.callType === 'weekend';
+  const days = wk ? [0, 1, 2, 3].map(n => addDays(a.date, n)) : [a.date];
+  const st = (S.sites || []).find(x => x.name === a.site) || {};
+  const anchors = st.irAnchors || [], fillins = st.irFillins || [];
+  const elig = { '1st':'s1', '2nd':'s2', '3rd':'s3' }[a.shift];
+  const members = call ? _callGroupMembers(call.irGroup, days[0], days[days.length-1]) : [];
+  const out = [];
+  (S.physicians || []).forEach(p => {
+    const away = _awayDays(p.id);   // vacation, and before their start date
+    if(p.id === physId || days.some(d => away.has(d)) || _sickDayGroupWhy(p, a)) return;   // rs-v152: the workday follows the day group
+    const busy = days.flatMap(d => _physBookingsOnDate(p.id, d).map(b => b.kind));
+    const works = busy.filter(k => !/ Home$/.test(k));
+    let note = works.length < busy.length ? 'home shift that day' : '';
+    if(a.kind === 'dr'){
+      if(p.role === 'IR' || !(p.drFte > 0) || works.length) return;
+      if(elig && !(p.shiftElig || {})[elig]) return;
+      if(p.allowedSites?.length && !p.allowedSites.includes(a.site)) return;
+    } else if(a.kind === 'ir'){
+      // Their own IR call that day goes with a day shift.
+      if(!(p.irFte > 0) || works.some(k => !/^IR .*call$/.test(k))) return;
+      if(st.irGroup && st.irGroup !== p.irGroup && st.irGroup !== 'Both' && ![...anchors, ...fillins].includes(p.id) && !(p.allowedSites || []).includes(a.site)) return;
+      if(!_irsaRosterOk(p, { date: a.date, site: a.site, mixed: !!(anchors.length || fillins.length), anchors, fillins })) return;
+    } else {
+      if(!call || !_irCallPhys(p) || (call.irGroup && !members.includes(p) && !_physCallPools(p).includes(call.irGroup))) return;
+      if(days.some(d => isIRCallBlackout(p.id, d)) || works.some(k => / call$|2nd$|3rd$/i.test(k))) return;
+      note = (wk ? _hasIRCallNearWeekend(p.id, a.date) : _hasAdjacentIRCall(p.id, a.date)) ? 'on call right before or after' : '';
+    }
+    out.push({ p, note });
+  });
+  return out.sort((x, y) => !!x.note - !!y.note || (x.p.last || '').localeCompare(y.p.last || ''));
+}
 function _suggestSickCover(physId, rowIdx, shiftInfo){
   const ctx = window._sickDayContext;
   if(!ctx) return;
   const a = shiftInfo;
-  // Eligible candidates: same site / not on vacation / not already busy that shift / different person.
-  const cands = (S.physicians || []).filter(p => p.id !== physId)
-    .filter(p => !(S.vacations || []).some(v => v.physId === p.id && v.start <= a.date && v.end >= a.date))
-    .filter(p => _physStartedBy(p, a.date))
-    .filter(p => !(S.drShifts || []).some(s => s.physId === p.id && s.date === a.date && s.shift === a.shift && s.shift !== 'Home'))
-    .filter(p => !(S.irShifts || []).some(s => s.physId === p.id && s.date === a.date && s.shift === a.shift && s.shift !== 'Home'))
-    .filter(p => !_sickDayGroupWhy(p, a))     // rs-v152: would work the day in the group they are on call for
-    .slice(0, 8);
-  const opts = cands.map(p => `<option value="${p.id}">${escHtml(p.last)}, ${escHtml(p.first)}</option>`).join('');
+  const cands = _sickCoverCands(physId, a);
+  const opts = cands.map(({ p, note }) => `<option value="${p.id}">${escHtml(p.last)}, ${escHtml(p.first)}${note && ` (${note})`}</option>`).join('');
   if(!cands.length){
-    if(typeof _toast === 'function') _toast('No eligible cover for that shift today.', 'warn');
+    if(typeof _toast === 'function') _toast('Nobody is free to cover that shift.', 'warn');
     return;
   }
   // Replace the row with a select + apply button.
@@ -61171,7 +61407,7 @@ function _suggestSickCover(physId, rowIdx, shiftInfo){
     <td style="padding:6px 8px">${escHtml(a.label)}</td>
     <td style="padding:6px 8px;text-align:right">
       <select id="sick-cover-${rowIdx}" style="font-size:12px">${opts}</select>
-      <button class="bp bsm" onclick="_applySickCover(${physId},${rowIdx},${JSON.stringify(a).replace(/"/g,'&quot;')})">✓ Apply</button>
+      <button class="bp bsm" onclick="_applySickCover(${physId},${rowIdx},_sickDayContext.affected[${rowIdx}])">✓ Apply</button>
     </td>`;
 }
 
@@ -63678,11 +63914,13 @@ function _summarizeRec(r){
 // point. Each row shows the audit-log action that triggered it (when
 // available) so the admin knows what "5 minutes ago" actually means.
 function showUndoTimeline(){
-  if(typeof _undoStack === 'undefined' || !_undoStack.length){
+  _undoSettle();
+  const steps = _undoSteps(), n = steps.length;
+  if(!n){
     if(typeof _toast === 'function') _toast('No undo history yet.', 'info');
     return;
   }
-  const stack = _undoStack.slice().reverse(); // newest first
+  const stack = [{}].concat(steps); // now, then the state before each step, newest first
   const audit = (S.auditLog || []).slice().reverse();
   const rows = stack.slice(0, 30).map((snap, i) => {
     const entry = audit[i];
@@ -63697,7 +63935,7 @@ function showUndoTimeline(){
   }).join('');
   _rsConfirm({
     title: 'Undo timeline',
-    bodyHtml: `<div style="font-size:12px;color:var(--rs-ink-2);margin-bottom:10px">The last ${stack.length} snapshots. Click "Revert here" to roll back; pre-revert state is captured so you can re-roll forward via Cmd-Shift-Z.</div>
+    bodyHtml: `<div style="font-size:12px;color:var(--rs-ink-2);margin-bottom:10px">The last ${n} step${n===1?'':'s'}. Click "Revert here" to roll back; pre-revert state is captured so you can re-roll forward via Cmd-Shift-Z.</div>
       <table class="tbl" style="width:100%;font-size:12px"><thead><tr>
         <th>When</th><th>Action</th><th></th>
       </tr></thead><tbody>${rows}</tbody></table>`,
@@ -63721,8 +63959,8 @@ function _revertToUndoStep(stepsBack){
   for(let i = 0; i < stepsBack; i++){
     if(typeof undoLastEdit === 'function') undoLastEdit();
   }
-  // Close any open modals
-  document.querySelectorAll('[role="dialog"]').forEach(el => el.parentElement?.remove());
+  // Close the timeline. rs-v153: only that; every other [role="dialog"] is part of the page (its parent was removed too).
+  document.getElementById('rs-confirm-title')?.closest('[role="dialog"]')?.parentElement?.remove();
 }
 
 // ── Mobile native polish ────────────────────────────────────────────────
@@ -65093,6 +65331,7 @@ async function _pushToSupabase(){
         console.warn('[RS] Conflict probe failed (continuing):', probeErr);
       }
     }
+    if(typeof _undoLastSnapAt !== 'undefined' && _undoLastSnapAt) _undoSettle();   // what is sent ends the undo step
     const _stamp = new Date().toISOString();
     const _payloadObj = Object.assign(
         _buildPersistedPayload('online'),
@@ -65121,7 +65360,7 @@ async function _pushToSupabase(){
     // built key by key so the save can be sent as a patch.
     const _ser = _rsSerializePayload(_payloadObj);
     if(!_rsPatch.checked || _rsPatch.off === 'selfcheck'){
-      const _ref = JSON.stringify(_payloadObj);
+      const _ref = _serClean(JSON.stringify(_payloadObj));
       if(!_rsPatch.checked){
         _rsPatch.checked = true;
         if(_ref !== _ser.text){ _rsPatch.off = 'selfcheck'; _syncNote('patch.off', { why: 'selfcheck', a: _ref.length, b: _ser.text.length }); }
@@ -65307,17 +65546,17 @@ async function _pushToSupabase(){
         _consecutiveSaveFails = 99; // signal: stop the auto-retry loop
         clearTimeout(_saveTimeout);
         _updateSaveUI('⚠ Session expired — sign in again','var(--red-t)');
+        if(typeof _logoutPhase !== 'undefined' && _logoutPhase) return false;   // rs-v153: already signing out
         // Use confirm rather than alert so the user can dismiss without
-        // logging out (e.g. on a kiosk or shared screen). Logging back
-        // in re-arms saves on success.
+        // logging out (e.g. on a kiosk or shared screen).
         const reauth = confirm(
-          'Your session expired. Save will not work until you sign back in.\n\n' +
-          'Click OK to sign out now (you\'ll be asked to log in again — local changes are preserved).'
+          'Your sign-in has expired, so your last changes are not saved.\n\n' +
+          'OK: sign out now and sign in again. Those changes are lost.\n' +
+          'Cancel: stay on this page, for example to note them down first.'
         );
         if(reauth && typeof doLogout === 'function'){
-          // Don't await — doLogout itself tries one final flush which
-          // would loop us right back here.
-          try{ doLogout(); }catch(_){}
+          // Don't await, and no final save: it would loop us right back here.
+          try{ doLogout({ forced: true, noSave: true }); }catch(_){}
         }
         return false;
       }

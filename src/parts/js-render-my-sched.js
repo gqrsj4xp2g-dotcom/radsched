@@ -55,7 +55,7 @@ function renderMySched(){
       (c.callType==='daily' && c.date === ds) ||
       (c.callType==='weekend' && (ds === c.date || ds === addDays(c.date,1) || ds === addDays(c.date,2) || ds === addDays(c.date,3)))
     ));
-    const dWk = (S.weekendCalls||[]).filter(w => w.physId === p.id && (w.satDate === ds || w.sunDate === ds));
+    const dWk = (S.weekendCalls||[]).filter(w => w.physId === p.id && _wkCallDays(w).includes(ds));   // a half weekend: only the day held
     const dHol = (S.holidays||[]).filter(h => h.physId === p.id && h.date === ds);
     const dVac = vacSetHas(ds);
     next7.push({ds, dShifts, dIRSh, dIRC, dWk, dHol, dVac});
@@ -76,7 +76,7 @@ function renderMySched(){
           d.dShifts.forEach(s => items.push(`${escHtml(s.shift)} · ${escHtml(s.site||'—')}${s.sub?' · '+escHtml(s.sub):''}`));
           d.dIRSh.forEach(s => items.push(`IR ${escHtml(s.shift)} · ${escHtml(s.site||'—')}`));
           d.dIRC.forEach(c => items.push(`IR ${c.callType==='weekend'?'Weekend':'Daily'} call${_isHolidaySyncedCall(c)?` — holiday call (${escHtml(_holCallHolidayName(c))})`:''}`));
-          d.dWk.forEach(_ => items.push('DR Weekend call'));
+          d.dWk.forEach(w => items.push('DR Weekend call' + escHtml(_wkCallHours(w))));
           d.dHol.forEach(h => items.push(`Holiday: ${escHtml(h.name||'')}`));
           if(d.dVac) items.push('Vacation / Time off');
           if(!items.length) items.push('Off');
@@ -91,6 +91,7 @@ function renderMySched(){
   html += next7Html;
 
   const cells=buildCal(ym);
+  const wkGrid=S.weekendCalls.filter(w=>w.physId===p.id&&_wkCallDays(w).some(d=>d.startsWith(ym)));   // a Sunday on the 1st too
   const today=fmtDate(new Date());
   const DAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
   const shiftsByDate={};
@@ -188,12 +189,11 @@ function renderMySched(){
         </div>`;
       }
     });
-    wk.forEach(w=>{
-      const sat=w.satDate||w.date;const sun=w.sunDate||addDays(sat,1);
-      if(c.date===sat||c.date===sun){
+    wkGrid.forEach(w=>{
+      if(_wkCallDays(w).includes(c.date)){
         evs+=`<div class="ev ewk" title="Weekend Call @ ${escHtml(w.site||'')}">
           <div style="font-weight:700;font-size:11px">📞 Wknd Call</div>
-          <div style="font-size:9px;opacity:.7">${escHtml((w.site||'').split(' ')[0])}</div>
+          <div style="font-size:9px;opacity:.7">${escHtml((w.site||'').split(' ')[0]+_wkCallHours(w))}</div>
         </div>`;
       }
     });
@@ -281,7 +281,7 @@ function renderMySched(){
   const _wkRange = ds => ds >= _listSunISO && ds <= _listSatISO;
   const allEvts=[
     ...(S.drShifts||[]).filter(s => s.physId===p.id && _wkRange(s.date) && s.shift!=='Home' && !s.autoHome).map(s=>({date:s.date,type:s.shift+' Shift',site:s.site,detail:[s.sub||'—',s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '),col:'tb'})),
-    ...(S.weekendCalls||[]).filter(w => w.physId===p.id && (_wkRange(w.satDate||'') || _wkRange(w.sunDate||''))).map(w=>({date:w.satDate||w.date,type:'Weekend Call',site:w.site,detail:w.sub||'—',col:'tg'})),
+    ...(S.weekendCalls||[]).filter(w => w.physId===p.id && _wkCallDays(w).some(_wkRange)).map(w=>({date:_wkCallDays(w)[0],type:'Weekend Call'+_wkCallHours(w),site:w.site,detail:w.sub||'—',col:'tg'})),
     ...(S.irCalls||[]).filter(i => i.physId===p.id && _wkRange(i.date) && !_isHolidaySyncedCall(i)).map(i=>({date:i.date,type:'IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:i.irGroup||'—',col:'tt'})),
     // rs-v144: holiday IR call, labelled as such (a Fri→Mon record whose Friday or Monday falls in this week)
     ...(S.irCalls||[]).filter(i => i.physId===p.id && _isHolidaySyncedCall(i) && (_wkRange(i.date) || (i.callType==='weekend' && _wkRange(addDays(i.date,3))))).map(i=>({date:i.date,type:'Holiday call: IR '+i.callType+(i.callType==='weekend'?' (Fri→Mon)':''),site:i.site,detail:_holCallHolidayName(i)+' · '+(i.irGroup||'—'),col:'tp'})),
@@ -328,7 +328,7 @@ function _mySchedDayEvents(physId, dateISO){
     }
   });
   (S.weekendCalls||[]).forEach(w => {
-    if(w.physId===physId && (w.satDate===dateISO || w.sunDate===dateISO)) out.weekendCalls.push(w);
+    if(w.physId===physId && _wkCallDays(w).includes(dateISO)) out.weekendCalls.push(w);
   });
   (S.holidays||[]).forEach(h => { if(h.physId===physId && h.date===dateISO) out.holidays.push(h); });
   (S.vacations||[]).forEach(v => {
@@ -361,7 +361,7 @@ function _renderMySchedDayView(focusISO, phys, visible){
     rows.push({icon: s.shift==='Home'?'🏠':'🩺', kind:'IR ' + (s.shift||''), site: s.site||'—', detail: [s.sub||'', s.slotLabel?'🏷 '+s.slotLabel:''].filter(Boolean).join(' · '), color:'tt', time: t});
   });
   e.irCalls.forEach(c => rows.push({icon:'📟', kind:`IR ${c.callType||'daily'} call`, site: c.site||'—', detail: (c.irGroup||'—')+(_isHolidaySyncedCall(c)?` · holiday call (${_holCallHolidayName(c)})`:''), color:'tt'}));
-  e.weekendCalls.forEach(_ => rows.push({icon:'📟', kind:'DR Weekend call', site:'—', detail:'—', color:'tg'}));
+  e.weekendCalls.forEach(w => rows.push({icon:'📟', kind:'DR Weekend call'+_wkCallHours(w), site:'—', detail:'—', color:'tg'}));
   e.holidays.forEach(h => rows.push({icon:'🎉', kind:'Holiday', site:'—', detail: h.name||'—', color:'tp'}));
   if(e.vacation) rows.push({icon:'🏖', kind:'Vacation / Off', site:'—', detail:'—', color:'tr'});
   const card = `<div id="mysched-day-section" style="display:${visible?'block':'none'}">
@@ -407,7 +407,7 @@ function _renderMySchedWeekView(focusISO, phys, visible){
           ev.shifts.forEach(s => items.push({txt: (s.shift==='Home'?'🏠 ':'') + (s.shift||'') + (s.site?' · '+s.site.split(' ')[0]:''), cls: s.shift==='1st'?'e1':s.shift==='2nd'?'e2':s.shift==='3rd'?'e3':'ehome'}));
           ev.irShifts.forEach(s => items.push({txt:'IR ' + (s.shift==='Home'?'🏠':s.shift||'') + (s.site?' · '+s.site.split(' ')[0]:''), cls:'eir'}));
           ev.irCalls.forEach(c => items.push({txt:'📟 ' + (c.callType==='weekend'?'Wknd':'Daily') + ' call', cls:'ewk'}));
-          ev.weekendCalls.forEach(_ => items.push({txt:'📟 DR Wknd', cls:'ewk'}));
+          ev.weekendCalls.forEach(w => items.push({txt:'📟 DR Wknd'+_wkCallHours(w), cls:'ewk'}));
           ev.holidays.forEach(h => items.push({txt:'🎉 ' + (h.name||'').slice(0,10), cls:'ehol'}));
           if(ev.vacation) items.push({txt:'🏖 Off', cls:'evac'});
           return `<div class="cal-day${isToday?' today':''}${isWknd?' wknd':''}" style="min-height:96px;padding:6px;cursor:pointer" onclick="mySchedSetFocus('${ds}'); mySchedSetView('day')">

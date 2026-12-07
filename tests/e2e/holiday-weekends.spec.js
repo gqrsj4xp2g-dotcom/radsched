@@ -717,7 +717,7 @@ test('the Year of a New Year\'s holiday is the year that is ending wherever the 
       _holdefSeasonYear(['2026-12-31'], 'NY'),                                          // 2026
       _holdefSeasonYear(['2028-12-30', '2028-12-31', '2029-01-01'], ''),                // 2028
       _holdefSeasonYear(['2028-01-02'], "New Year's"),                                  // 2027: the Sunday of its weekend
-      _holdefSeasonYear(['2026-12-31'], 'NY 2027'),                                     // 2027: a year written in the name still wins
+      _holdefSeasonYear(['2026-12-31'], 'NY 2027'),                                     // 2026 (updated on purpose, rs-v153: a New Year's name with its January year; was 2027)
       _holdefSeasonYear(['2027-12-24', '2027-12-25', '2027-12-26'], 'Christmas Day'),   // 2027
       _holdefSeasonYear(['2027-12-25', '2027-12-31', '2028-01-01'], 'Winter break'),    // 2027
     ];
@@ -759,7 +759,7 @@ test('the Year of a New Year\'s holiday is the year that is ending wherever the 
     out.audit = (S.auditLog || []).slice(a0).filter(e => /\.clear$/.test(e.action)).map(e => ({ action: e.action, count: e.detail.count, scope: e.detail.scope }));
     return out;
   }, { BUILD });
-  expect(r.season).toEqual([2027, 2027, 2026, 2028, 2027, 2027, 2027, 2027]);
+  expect(r.season).toEqual([2027, 2027, 2026, 2028, 2027, 2026, 2027, 2027]);
   expect(r.defaultYear).toBe(2027);                              // was 2028 once Christmas had passed
   expect(r.inSeason).toEqual([true, true, false]);
   expect(r.formDefault).toBe('2027');

@@ -666,11 +666,13 @@ test('Rebalance of calls on a full schedule opens no day slot, run after run; wi
 
 // With nobody on call outside their own group every build gives the plan rs-v150 gives. The values were recorded
 // from rs-v150 (8baf9de); RAD_E2E_REF_URL=<url of that index.html> compares with it live as well.
+// One differs on purpose since rs-v153: the fill to 100% FTE leaves Noble, on weekday call Mon Jun 21, the shift that
+// day (rs-v150 gave it to a colleague: '880:26edcd74').
 const V150 = {
   callsMonth: '46:cee97bc1', callsHalf: '251:3574b85f', callsYear: '504:5d17d8e0', applied: '504:5d17d8e0 410:f4da36d7',
   greedyMonth: '123:8fb18543', greedyH2: '690:6689e977', greedyH1: '685:eda0e8f4', mcfMonth: '123:dc0a23c4',
   mcfH2: '690:844ab960', mcfH1: '685:d0027cc4', withShifts: '1095:d6fbc25e', 'rebalance both': '252:a5c6e8fc',
-  'rebalance daily': '204:66b56d3d', 'rebalance weekend': '46:1eb40c88', 'rebalance shifts': '889:b443c98c', 'rebalance day-fill': '880:26edcd74',
+  'rebalance daily': '204:66b56d3d', 'rebalance weekend': '46:1eb40c88', 'rebalance shifts': '889:b443c98c', 'rebalance day-fill': '880:127caf3e',
 };
 const identityRun = `(async () => {
   DG.build({ cross: false }); const out = {}, h = DG.hash;
@@ -690,7 +692,7 @@ test('with nobody on call outside their own group, month, half-year and year bui
   const now = await page.evaluate(identityRun);
   if (process.env.RAD_E2E_REF_URL) {
     await openApp(page, process.env.RAD_E2E_REF_URL); await launchSyntheticUser(page, 'superuser'); await page.evaluate(`(${installLib})()`);
-    expect(now).toEqual(await page.evaluate(identityRun));
+    expect(now).toEqual(Object.assign(await page.evaluate(identityRun), { 'rebalance day-fill': V150['rebalance day-fill'] }));
   }
   expect(now).toEqual(V150);
 });

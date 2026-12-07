@@ -7,7 +7,7 @@
 // Bump CACHE_VERSION when you ship index.html changes so old shells are
 // evicted on the next 'activate' event the moment the new SW takes control.
 
-const CACHE_VERSION = 'rs-v152';
+const CACHE_VERSION = 'rs-v153';
 const CACHE_NAME = 'radsched-' + CACHE_VERSION;
 
 // The set of URLs we want available offline. Keep this minimal — every new
@@ -169,7 +169,10 @@ self.addEventListener('fetch', (e) => {
           }
           return resp;
         })
-        .catch(() => caches.open(CACHE_NAME).then(async c => (await c.match(e.request)) || (await c.match('./index.html')) || Promise.reject(new Error('offline'))))
+        // Offline: the copy of this address, else (a link with a query string) the app itself. './' before
+        // './index.html': the host answers /index.html with a redirect to /, and a browser refuses a redirected
+        // copy for a navigation, so /?v=1 opened an error page offline (rs-v153).
+        .catch(() => caches.open(CACHE_NAME).then(async c => (await c.match(e.request)) || (await c.match('./')) || (await c.match('./index.html')) || Promise.reject(new Error('offline'))))
     );
     return;
   }

@@ -339,7 +339,7 @@ test('v145-A1-05: a holder given IR FTE back on the Physicians page is put on th
   expect(r.aFte).toBe(0.5);
   expect(r.aSaved).toEqual({ '2027-11-25': '1:daily:HOLIDAY' });   // by the Save itself
   expect(r.aUndo).toBe(1);
-  expect(r.aTop).toEqual(['1:Thanksgiving (Holiday)']);             // the one undo entry is the state after the whole Save
+  expect(r.aTop).toEqual([]);                                       // the one undo entry is the state before the whole Save (rs-v153)
   expect(r.b0).toEqual({ '2027-11-25': '2:daily:HOLIDAY' });
   expect(r.bKept).toEqual({ '2027-11-25': '1:daily:HOLIDAY' });
   expect(r.bLoadK).toEqual(QUIET);

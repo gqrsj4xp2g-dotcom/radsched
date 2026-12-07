@@ -1025,6 +1025,7 @@ function _aiExecuteTool(name, input) {
       if(kind === 'ir' && (p.irFte || 0) <= 0 && p.role !== 'MIXED') return false;
       // Vacations: drop anyone off that day
       if((S.vacations || []).some(v => v.physId === p.id && v.start <= date && v.end >= date)) return false;
+      if(!_physStartedBy(p, date)) return false;   // rs-v153: not on staff yet
       // Already busy on a different shift that day
       if(kind === 'dr' && (S.drShifts || []).some(s => s.physId === p.id && s.date === date && s.shift !== 'Home')) return false;
       if(kind === 'ir' && (S.irShifts || []).some(s => s.physId === p.id && s.date === date && s.shift !== 'Home')) return false;
