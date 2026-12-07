@@ -613,16 +613,41 @@ test('Reset All takes a backup and leaves day shifts already worked', async ({ p
   expect(await page.evaluate(async () => { await DG.done; return [S.irCalls.length, DG.on(31, '2026-11-10'), DG.on(31, '2027-02-02'), snaps]; })).toEqual([0, 'CHS/South', '', ['clear-ir-calls']]);
 });
 
-test('Cross-coverage finder, swap suggestions and swap approval: nothing moves with the call there, so a call-made shift at CHS counts', async ({ page }) => {
+test('Cross-coverage finder leaves out who is on call for that group; sick cover of a call moves a call-made shift', async ({ page }) => {
   const r = await page.evaluate(() => {
     DG.build(); const out = {}, finder = d => _crossGroupSuggestions({ date: d, site: 'CHS', _group: 'South', shift: '1st' }, {}).map(x => x.phys.last);
     DG.call(21, '2027-02-12', 'South', 'weekend'); DG.away([21]); DG.settle(); out.finder = [finder('2027-02-12'), finder('2027-02-10')];
-    DG.build(); const c = DG.call(31, '2027-02-03', 'South'); DG.shift(21, '2027-02-03', 'CHS', 'South'); DG.settle(); const a = { kind: 'irc', date: c.date, callType: 'daily', irGroup: 'South' };
-    out.swap = _irTransferDayGroupWhy(DG.p(21), a); out.gives = _irTransferDayGroupWhy(DG.p(21), a, { kind: 'ir', date: c.date, site: 'CHS', shift: '1st' });
-    out.sick = _sickDayGroupWhy(DG.p(21), { kind: 'irCall', id: c.id });   // sick cover moves it
+    DG.build(); const c = DG.call(31, '2027-02-03', 'South'); DG.shift(21, '2027-02-03', 'CHS', 'South'); DG.settle();
+    out.sick = _sickDayGroupWhy(DG.p(21), { kind: 'irCall', id: c.id });
     return out;
   });
-  expect(r).toEqual({ finder: [[], ['Gray']], swap: 'works at CHS on 2027-02-03 (South call, but their day group is North)', gives: '', sick: '' });
+  expect(r).toEqual({ finder: [[], ['Gray']], sick: '' });
+});
+
+// "swaps can be wherever" (the owner, 2026-12-07)
+test('swaps and claims are free: no question on approval, the partner is suggested, and the card leaves their workdays alone', async ({ page }) => {
+  const r = await page.evaluate(async () => {
+    DG.build(); const out = {};
+    // Gray (North) has South weekend call from Fri Feb 12; Hale's CHS shift on Mon Feb 15 can go to Gray.
+    DG.call(21, '2027-02-12', 'South', 'weekend'); const chs = DG.shift(31, '2027-02-15', 'CHS', 'South', 'Auto'); DG.settle();
+    out.rule = !!_irDayGroupBlock(DG.p(21), 'CHS', '2027-02-15');
+    out.partner = suggestSwapPartners('ir', chs.id, 50).some(c => c.phys.id === 21);
+    S.swapRequests = [{ id: 1, status: 'pending', fromPhysId: 31, toPhysId: 21, offeredAssignment: { kind: 'ir', id: chs.id, physId: 31, date: '2027-02-15', shift: '1st', site: 'CHS' } }];
+    const init = _initAuthClient; let sent = 0; DG.asked = [];
+    _initAuthClient = () => ({ rpc: async () => { sent++; return { data: { ok: false, error: 'test' } }; } });
+    try{ await resolveSwap(1, 'approved'); } finally { _initAuthClient = init; }
+    out.approve = [DG.asked.filter(m => /on call for|day group/.test(m)).length, sent];
+    // The card: a call that came by swap, the marketplace or a claim, or a workday made with one; the last is the builder's
+    DG.build();
+    DG.call(21, '2027-02-03', 'South', 'daily', 'Auto [swap-approved]'); DG.shift(21, '2027-02-03', 'CHS', 'South', 'Auto');
+    DG.call(22, '2027-02-04', 'South', 'daily', 'Auto [marketplace]'); DG.shift(22, '2027-02-04', 'CHS', 'South', 'Auto-paired with IR call (marketplace)');
+    DG.call(21, '2027-02-09', 'South', 'daily', 'Claimed'); DG.shift(21, '2027-02-09', 'CHS', 'South', 'Auto-paired with IR call (open-shift-claim)');
+    DG.call(22, '2027-02-10', 'South'); DG.shift(22, '2027-02-10', 'CHS', 'South', 'Auto [swap-approved]');
+    DG.call(21, '2027-02-11', 'South'); DG.shift(21, '2027-02-11', 'CHS', 'South'); DG.settle();
+    const f = _irDayGroupRows(); out.card = [f.rows.concat(f.stay).map(x => x.s.date), f.hand];
+    return out;
+  });
+  expect(r).toEqual({ rule: true, partner: true, approve: [0, 1], card: [['2027-02-11'], 0] });
 });
 
 test('the card: a second shift that day stays where it is, and the shift of a physician whose call was swapped away is not called left over', async ({ page }) => {

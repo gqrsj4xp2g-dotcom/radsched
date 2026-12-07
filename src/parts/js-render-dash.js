@@ -47,7 +47,7 @@ function renderDash(){
         (S.drShifts||[]).forEach(s => { if(s.physId === myId && s.date >= today) items.push({date:s.date, label:`${s.shift||''} DR`, detail:s.site||s.sub||''}); });
         (S.irShifts||[]).forEach(s => { if(s.physId === myId && s.date >= today) items.push({date:s.date, label:`${s.shift||''} IR`, detail:s.site||''}); });
         (S.irCalls||[]).forEach(c => { if(c.physId === myId && c.date >= today) items.push({date:c.date, label:'IR call', detail:c.callType||c.irGroup||''}); });
-        (S.weekendCalls||[]).forEach(w => { if(w.physId === myId && (w.satDate||w.date||'') >= today) items.push({date:w.satDate||w.date, label:'Weekend call', detail:w.site||''}); });
+        (S.weekendCalls||[]).forEach(w => { const d = w.physId === myId && _wkCallDays(w).find(d => d >= today); if(d) items.push({date:d, label:'Weekend call', detail:w.site||''}); });
       }
       items.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
       const next = items[0];

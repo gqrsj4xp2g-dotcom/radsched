@@ -1,4 +1,5 @@
 // The "low priority bugs" list, app track (rs-v153): one test per item. Each fails on rs-v152. Synthetic data only.
+// From 10 on: what a check of the live rs-v153 found. Each fails on rs-v153.
 const { test, expect } = require('@playwright/test');
 const http = require('http');
 const fs = require('fs');
@@ -197,6 +198,7 @@ test("2c a colleague's time log or swap request leaves my Undo as it is; a step 
     const d = pg(row()); d.timeLogEntries = [{ id: 5001, physId: 2, date: '2027-03-01', minutes: 10 }]; d.nextId = 5002;
     _supabase.__deliverRevision(d);
     out.order = [Object.keys(S.irShifts[0])[1], _undoSteps().length];
+    undoLastEdit(); out.lock = S.irShifts.length;                                                        // the newest change is the lock: told first (see 11)
     undoLastEdit(); out.undo = [S.irShifts.length, S.timeLogEntries.length, S.nextId]; redoLastEdit(); out.redo = [S.irShifts.length, S.nextId];
     // A real change in the same update still ends the history.
     const e = pg(row()); e.irShifts = [Object.assign({}, S.irShifts[0], { notes: 'm' })]; await _supabase.__flushFixtureEdits(); _supabase.__deliverRevision(e);
@@ -208,7 +210,7 @@ test("2c a colleague's time log or swap request leaves my Undo as it is; a step 
     out.rows = b.length; b[0].click(); out.back = S.irShifts.map(s => s.id);
     return out;
   });
-  expect(r).toEqual({ order: ['date', 1], undo: [0, 1, 5002], redo: [1, 5002], real: ['m', 0], rows: 2, back: [5000, 5010] });
+  expect(r).toEqual({ order: ['date', 1], lock: 1, undo: [0, 1, 5002], redo: [1, 5002], real: ['m', 0], rows: 2, back: [5000, 5010] });
 });
 
 test('3 Undo after a practice switch brings nothing back from the other practice', async ({ page }) => {
@@ -392,4 +394,167 @@ test('9 offline, a link with a query string opens the app', async ({ browser }) 
     server.closeAllConnections?.();
     await new Promise(r => server.close(r));
   }
+});
+
+/* ── Found on the live rs-v153 ── */
+
+test("10 Redo after a colleague's time log gives out no shift id twice", async ({ page }) => {
+  await start(page);
+  const r = await page.evaluate(async () => {
+    const row = () => JSON.parse(_supabase.__rows.find(x => x.id === 'main').data);
+    const add = date => { S.irShifts = S.irShifts.concat({ id: S.nextId++, physId: 22, date, shift: '1st', site: 'CHN', irGroup: 'North', notes: '' }); _undoSettle(); };
+    _supabase.__deliverRevision(row());
+    ['2027-02-01', '2027-02-02', '2027-02-03'].forEach(add);
+    for (let i = 0; i < 3; i++) undoLastEdit();
+    await _supabase.__flushFixtureEdits();
+    const d = row(); d.timeLogEntries = [{ id: d.nextId++, physId: 2, date: '2027-02-01', minutes: 10 }]; _supabase.__deliverRevision(d);
+    const out = [S.irShifts.length, S.nextId];
+    for (let i = 0; i < 3; i++) redoLastEdit();
+    add('2027-02-04');
+    return out.concat(S.irShifts.map(s => s.id), S.nextId);
+  });
+  expect(r).toEqual([0, 5001, 5000, 5001, 5002, 5003, 5004]);   // rs-v153: 5000, 5001, 5002, 5001
+});
+
+test('11 Undo after a change it does not cover (a day note, a locked month) says so first, and goes further back on the next press', async ({ page }) => {
+  await start(page);
+  const r = await page.evaluate(() => {
+    const out = {}, n = () => S.irShifts.length, told = [];
+    _toast = msg => { told.push(msg); };
+    const say = () => told.splice(0).map(t => (/cannot be undone here\. Press/.test(t) ? 'again' : /cannot be undone here\.$/.test(t) ? 'no' : t)).join();
+    const step = f => { f(); triggerSave(); _undoSettle(); };
+    const add = () => step(() => { S.irShifts = S.irShifts.concat({ id: S.nextId++, physId: 22, date: '2027-03-02', shift: '1st', site: 'CHN', irGroup: 'North', notes: '' }); });
+    const note = t => step(() => { S.cellNotes = { '2027-03-01': t }; }), lock = m => step(() => { S.lockedMonths = [m]; });
+    const undo = () => { undoLastEdit(); return [n(), say()].join(' '); };
+    // the note stays, and the first press leaves the older shift alone
+    add(); note('conference at noon'); out.note = [undo(), undo(), undo()]; out.kept = S.cellNotes['2027-03-01'];
+    // a month locked between two edits: told when Undo comes to it, also after a Redo
+    add(); lock('2027-03'); add(); out.between = [undo(), undo(), undo()];
+    redoLastEdit(); redoLastEdit(); out.redo = n();
+    undoLastEdit(); redoLastEdit(); say(); lock('2027-04'); out.after = [undo(), undo()];
+    // nothing changed, or only an empty list was made: no press is lost
+    _undoBaseline(); while (_undoSteps().length) undoLastEdit(); say();
+    add(); step(() => {}); step(() => { S.publishLog = []; }); out.nothing = undo();
+    // only such a change
+    note('x'); out.only = [undo(), undo()];
+    // the button of a bulk message names its step
+    const u = _holUndoBegin('bulk'); S.irShifts = []; S.irCalls = [{ id: 1, physId: 22, date: '2027-02-08', callType: 'daily', irGroup: 'North' }]; _holUndoEnd(u); _undoSettle();
+    _toastUndoStep('Bulk.', u); lock('2027-05');
+    [...document.querySelectorAll('#rs-toast-host button')].filter(b => b.textContent === 'Undo').pop().click(); out.bulk = [S.irCalls.length, say()];
+    return out;
+  });
+  expect(r).toEqual({
+    note: ['1 again', '0 ', '0 '], kept: 'conference at noon',
+    between: ['1 ', '1 again', '0 '], redo: 2, after: ['2 again', '1 '],
+    nothing: '0 ', only: ['0 no', '0 '], bulk: [0, ''],
+  });
+});
+
+test('12 sick day: a shift read from home can be covered by a physician whose allowed sites are hospitals', async ({ page }) => {
+  await start(page);
+  expect(await page.evaluate(() => {
+    const date = '2027-03-02', who = a => _sickCoverCands(1, { kind: 'dr', date, ...a }).map(c => c.p.last);
+    S.physicians.filter(p => p.role === 'DR').forEach(p => { p.allowedSites = ['CHN']; });
+    return [['2nd', 'At Home / Remote'], ['Home', 'At Home / Remote'], ['1st', 'CHN'], ['1st', 'CHS']].map(([shift, site]) => who({ shift, site }).join());
+  })).toEqual(['Night', 'Away,Busy,Dray,Homer,Night', 'Away,Busy,Dray,Homer', '']);
+});
+
+// The app with its own auth client and a pretend server; nothing leaves this machine. net.off: no connection;
+// net.slow(url): ms before an answer, Infinity for none. signIn puts a session in the browser and opens the app with it.
+async function realClient(page) {
+  const net = { off: false, slow: () => 0, log: [], row: null, n: 0 }, now = Math.floor(Date.now() / 1000), b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const user = { id: 'u1', aud: 'authenticated', email: 'e2e@example.com', app_metadata: { role: 'superuser', practiceId: 'main' }, user_metadata: { first: 'E2E', last: 'User' } };
+  const session = (refresh, exp = now + 3600) => ({ access_token: `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'u1', exp, aal: 'aal2', amr: [], session_id: 's1', role: 'authenticated' })}.sig`, refresh_token: refresh, token_type: 'bearer', expires_in: 3600, expires_at: exp, user });
+  await page.addInitScript(() => { window.__RS_E2E_DISABLE_SW = true; });
+  await page.routeWebSocket(/.*/, () => {});                                      // opens, and never answers
+  await page.route(u => u.hostname !== '127.0.0.1', async r => {
+    const q = r.request(), u = new URL(q.url()); net.log.push(u.pathname);
+    if (net.off || !/supabase\.co$/.test(u.hostname)) return r.abort('internetdisconnected');
+    const ms = net.slow(u.pathname); if (ms === Infinity) return; if (ms) await new Promise(x => setTimeout(x, ms));
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+    const json = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', headers: cors, body: JSON.stringify(body) }).catch(() => {});
+    if (/\/logout/.test(u.pathname)) return r.fulfill({ status: 204, headers: cors }).catch(() => {});
+    if (/\/token/.test(u.pathname)) return json(session('refreshed-' + ++net.n));
+    if (/\/rpc\/rs_save_practice_cas/.test(u.pathname)) return json({ ok: false, conflict: true, current_saved_at: net.row.saved_at });
+    if (/\/rest\/v1\/radscheduler$/.test(u.pathname) && q.method() === 'GET') return /vnd.pgrst.object/.test(q.headers().accept || '') ? json(net.row) : json([net.row]);
+    return json(q.method() === 'GET' ? [] : {});
+  });
+  await page.goto('/index.html?e2e=real', { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(() => typeof window.launchApp === 'function' && typeof _endSession === 'function');
+  await page.waitForTimeout(400);                                                 // the sign-in page: the app now listens for sign-ins and sign-outs
+  await page.evaluate(build);
+  const at = '2026-12-01T10:00:00.000Z';
+  net.row = await page.evaluate(at => ({ id: 'main', data: JSON.stringify(Object.assign(_buildPersistedPayload('online'), { users: [], savedAt: at, _schemaVersion: _SCHEMA_VERSION })), saved_at: at }), at);
+  net.store = (refresh, exp) => page.evaluate(s => localStorage.setItem('radscheduler-auth', JSON.stringify(s)), session(refresh, exp));
+  net.signIn = async refresh => {
+    await net.store(refresh);
+    await page.evaluate(async u => {
+      _prBootWatcher = _initPresence = _startAutoRefreshTrafficLoop = _bootOnCallReminders = _runDailyBackupIfDue = () => {};
+      _hydrateUserFromSession(u); await launchApp();
+    }, user);
+  };
+  net.now = () => page.evaluate(() => ({ auth: document.getElementById('auth').style.display !== 'none', app: document.getElementById('app').style.display !== 'none', cover: document.getElementById('session-restore-overlay').style.display !== 'none',
+    user: !!CU, stored: JSON.parse(localStorage.getItem('radscheduler-auth') || '{}').refresh_token || '' }));
+  net.expired = now - 60;
+  return net;
+}
+const OUT = { auth: true, app: false, cover: false, user: false, stored: '' }, IN = { auth: false, app: true, cover: false, user: true };
+
+test('13 signing out offline with an expired sign-in: the schedule is off the screen at once, the session is gone, the next sign-in stays', async ({ page }) => {
+  test.setTimeout(90000);
+  const net = await realClient(page);
+  await net.signIn('first');
+  expect(await net.now()).toEqual({ ...IN, stored: 'first' });
+  net.off = true; await net.store('first', net.expired);                           // the laptop slept, and has no network
+  await page.getByRole('button', { name: 'Sign Out' }).click();
+  expect(await net.now()).toMatchObject({ auth: false, app: false, cover: true });
+  await expect(page.getByText('Signing out…')).toBeVisible();
+  await expect.poll(net.now, { timeout: 12000 }).toEqual(OUT);                       // rs-v153: 26 s, and the session stayed in the browser
+  // The network is back while the client still tries: what it gets for the old session does not touch the next sign-in.
+  const tries = net.log.filter(p => /\/token/.test(p)).length;
+  net.off = false; await net.signIn('second');
+  await expect.poll(() => net.log.filter(p => /\/token/.test(p)).length, { timeout: 20000 }).toBeGreaterThan(tries);
+  await page.waitForTimeout(700);
+  expect(await net.now()).toEqual({ ...IN, stored: 'second' });
+  // A server that does not answer the sign-out.
+  net.slow = p => (/\/logout/.test(p) ? Infinity : 0);
+  await page.getByRole('button', { name: 'Sign Out' }).click();
+  await expect.poll(net.now, { timeout: 12000 }).toEqual(OUT);
+  await net.signIn('third'); await page.waitForTimeout(2500);
+  expect(await net.now()).toEqual({ ...IN, stored: 'third' });
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await expect.poll(net.now).toEqual({ ...IN, stored: 'third' });                     // a signed-in browser still opens the app
+});
+
+test('14 an edit made while the server is told of the sign-out leaves nothing behind for the next sign-in', async ({ page }) => {
+  const net = await realClient(page); net.slow = p => (/\/logout/.test(p) ? 2500 : 0);
+  await net.signIn('first');
+  await page.getByRole('button', { name: 'Sign Out' }).click();
+  await page.waitForTimeout(300); await page.keyboard.press('Shift');
+  await page.evaluate(() => { S.physicians[0].address = 'too late'; triggerSave(); });
+  await expect.poll(net.now).toEqual(OUT);
+  const look = () => page.evaluate(() => [_hasUnsavedChanges, _userEditPending, !!_saveConflict, !!document.getElementById('rs-conflict-banner')]);
+  expect(await look()).toEqual([false, false, false, false]);
+  const d = JSON.parse(net.row.data); d.physicians[1].address = 'saved by a colleague'; d.savedAt = '2026-12-02T10:00:00.000Z'; net.row = { id: 'main', data: JSON.stringify(d), saved_at: d.savedAt };
+  await net.signIn('second');
+  expect(await page.evaluate(() => S.physicians.slice(0, 2).map(p => p.address))).toEqual(['', 'saved by a colleague']);
+  expect(await look()).toEqual([false, false, false, false]);
+});
+
+test('15 a forced sign-out leaves nothing of the practice open over the sign-in page', async ({ page }) => {
+  await start(page);
+  const r = await page.evaluate(async () => {
+    CU.physId = 2; const day = addDays(fmtDate(new Date()), 3);
+    S.drShifts = [{ id: 1, physId: 2, date: day, shift: '1st', site: 'CHN', sub: 'Body', notes: '' }]; S.openShifts = [{ id: 9, date: day, shiftType: 'Weekend Call', sub: 'Body', site: 'CHN', group: 'DR', claimedBy: null }]; _markDateIdxDirty();
+    window.alert = () => {}; window.prompt = t => (/last name/.test(t) ? 'Dray' : day);
+    const over = () => [...document.body.children].filter(e => !/^(SCRIPT|STYLE)$/.test(e.tagName) && !/^(app|auth|rs-toast-host|rs-save-dot|rs-conn-dot)$/.test(e.id) && /Dray|Practice data|patient|Weekend Call|swap partner/i.test(e.textContent + e.innerHTML) && [e, ...e.querySelectorAll('*')].some(x => x.getClientRects().length && getComputedStyle(x).visibility !== 'hidden'));
+    let answer = null; _rsConfirm({ title: 'Ask', body: 'Practice data' }).then(a => { answer = a; });
+    codingLoadFromPacs(); openSwapSuggestModal(); _osOpenClaimDialog(9, 2); showAssignmentRationale('dr', 1); explainPhysicianState(); openCommandPalette(); _showQuickAssign(day, document.body);
+    _showContextMenu(5, 5, [{ label: 'Dray' }]); document.getElementById('dtd-modal').style.display = 'flex';
+    const before = over().map(e => e.id || e.textContent.trim().slice(0, 3));
+    await window.__realLogout({ forced: true, noSave: true });
+    return { before, answer, after: over().map(e => e.id || e.outerHTML.slice(0, 80)), dtd: document.getElementById('dtd-modal').style.display, auth: document.getElementById('auth').style.display };
+  });
+  expect(r.before).toHaveLength(9);
+  expect(r).toMatchObject({ answer: false, after: [], dtd: 'none', auth: 'flex' });
 });
