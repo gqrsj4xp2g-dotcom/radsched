@@ -11648,6 +11648,9 @@ function _applyPrivilegedVisibility(){
   const roleAdmin = _isAdminOrSU();
   const adminVisible = roleAdmin && _adminMfaOk();
   const isSU = _isSU() && _adminMfaOk();
+  // rs-v156: the role label follows the MFA state too (it said "Superuser (all practices)" after the session lost MFA)
+  const rl = document.getElementById('tb-rl');
+  if(rl && CU) rl.textContent = _isSU() ? (isSU ? 'Superuser (all practices)' : 'Superuser (MFA required)') : roleAdmin ? (adminVisible ? 'Administrator' : 'Administrator (MFA required)') : 'Physician / User';
   document.querySelectorAll('.su-only').forEach(el=>{
     el.style.display = isSU ? '' : 'none';
   });
@@ -11737,6 +11740,8 @@ async function _mfaEnrollTotp(){
     const qr = data.totp?.qr_code || data.totp?.qrCode || '';
     const secret = data.totp?.secret || '';
     const holder = document.createElement('div');
+    document.getElementById('rs-mfa-enroll')?.remove();
+    holder.id = 'rs-mfa-enroll';   // rs-v156: _endSession removes it (one at a time)
     holder.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.45);z-index:9999;display:grid;place-items:center;padding:18px';
     holder.innerHTML = `<div style="max-width:440px;background:var(--bg2);border-radius:var(--rl);padding:18px;border:1px solid var(--bdr);box-shadow:0 20px 60px rgba(0,0,0,.25);font-size:12px;line-height:1.45">
       <div style="font-weight:800;font-size:15px;margin-bottom:8px">Enroll authenticator app</div>
@@ -15727,6 +15732,17 @@ function _initAuthClient(){
   return _supabase;
 }
 
+// The session the browser holds (the client's storage, one for every tab), and a session's claims (session_id, aal).
+function _heldSession(){ try{ return JSON.parse(localStorage.getItem('radscheduler-auth') || 'null'); }catch(_){ return null; } }
+function _jwtClaims(token){ try{ return JSON.parse(atob(String(token).split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))); }catch(_){ return null; } }
+// rs-v156: a reset link's session is for the new-password form until a password is saved or the reset cancelled.
+// 'rs.recovery' holds its session id (a later sign-in has another): the client's SIGNED_IN of each return into view,
+// a reload (the client took the link off the address at the first load) or another tab shows the form, not the app.
+function _isResetSession(sess){
+  const sid = _jwtClaims(sess?.access_token)?.session_id;
+  let mark = null; try{ mark = localStorage.getItem('rs.recovery'); }catch(_){}
+  return !!sid && sid === mark;
+}
 // Listen for cross-tab signouts and silent token refresh failures. If another tab
 // signs out, or our token can't be refreshed (user disabled / expired / revoked),
 // this fires with SIGNED_OUT and we tear down cleanly. Once per page, in every tab:
@@ -15743,7 +15759,7 @@ function _wireAuthEvents(sb){
   if(_authEventsWired || !sb) return;
   _authEventsWired = true;
   window.addEventListener('storage', e => {
-    if(e.key === 'rs.signout' && e.newValue && CU){
+    if((e.key === 'rs.signout' && e.newValue || e.key === null && !_heldSession()) && CU){   // null: cleared (/reset?full=1)
       console.log('[RS] Signed out in another tab — logging out');
       doLogout({ forced: true, noSave: true, elsewhere: true });
     }
@@ -15763,6 +15779,14 @@ function _wireAuthEvents(sb){
       console.log('[RS] Another person signed in in this browser — logging out');
       doLogout({ forced: true, noSave: true, elsewhere: true });
     }
+    else if((event==='SIGNED_IN' || event==='PASSWORD_RECOVERY') && CU && sess?.user?.id === _cuAuthId && _adminMfaRequired() && _adminMfaOk()
+      && (_jwtClaims(sess.access_token)?.aal || 'aal2') !== 'aal2'){
+      // rs-v156: the same person's reset or sign-in link, opened in another tab, is the browser's session now, without
+      // MFA: the server refuses this tab's saves with it. The tab asks for MFA again; its edits wait and go once verified.
+      // Read once the tab sees the storage anew (see open() below).
+      console.log('[RS] The session is without MFA now — admin tools wait for MFA');
+      setTimeout(() => { if(CU && _adminMfaOk()) _refreshMfaStatus().then(() => { if(CU && !_adminMfaOk()){ _applyPrivilegedVisibility(); _showAdminMfaGate(); } }).catch(()=>{}); }, 500);
+    }
     if(event==='PASSWORD_RECOVERY' && !CU){   // a tab in use is left alone: the link was opened in another tab
       // User clicked the reset-password email link. Supabase has
       // already processed the recovery token from the URL fragment
@@ -15772,6 +15796,7 @@ function _wireAuthEvents(sb){
       // Without this, the user just lands on the dashboard with
       // their OLD password unchanged — looks like reset failed.
       console.log('[RS] PASSWORD_RECOVERY event — showing reset panel');
+      try{ const sid = _jwtClaims(sess?.access_token)?.session_id; if(sid) localStorage.setItem('rs.recovery', sid); }catch(_){}   // _isResetSession
       // Make sure we're on the auth screen, not in the app.
       const overlay = document.getElementById('session-restore-overlay');
       if(overlay) overlay.style.display = 'none';
@@ -15786,8 +15811,9 @@ function _wireAuthEvents(sb){
       // tab held up (a dialog, a frozen background tab) hears this some 50 ms before it sees the storage anew, and
       // launchApp would send the ended session, which the client answers by removing what is stored - the new sign-in.
       const open = () => {
-        let held = null; try{ held = JSON.parse(localStorage.getItem('radscheduler-auth') || 'null'); }catch(_){}
+        const held = _heldSession();
         if(CU || held?.access_token !== sess.access_token) return false;
+        if(_isResetSession(held)) return true;   // rs-v156: a reset link's: the new-password form, not the app
         console.log('[RS] Cross-tab SIGNED_IN detected, hydrating');
         _hydrateUserFromSession(sess.user);
         if(CU) launchApp();
@@ -15837,8 +15863,13 @@ function _wireAuthEvents(sb){
     // set-new-password form — so the password change never happens.
     const _isRecovery = /(?:^|[#?&])type=recovery(?:&|$)/.test(window.location.hash || '')
                      || /(?:^|[#?&])type=recovery(?:&|$)/.test(window.location.search || '');
+    if(/(?:^|[#&])error_code=/.test(window.location.hash || '')){   // rs-v156: it said nothing, and the error stayed in the address
+      showErr('This email link has expired or was already used. Click "Forgot password?" to get a new one.');
+      try{ history.replaceState({}, '', window.location.pathname + window.location.search); }catch(_){}
+    }
     const {data:{session}}=await sb.auth.getSession();
-    if(session?.user && !_isRecovery){
+    const _resetOwed = !_isRecovery && _isResetSession(session);   // rs-v156: a reload of the reset tab, or another tab
+    if(session?.user && !_isRecovery && !_resetOwed){
       _hydrateUserFromSession(session.user);
       if(CU){
         // Hide overlay just before launchApp swaps the screens, so the transition
@@ -15849,11 +15880,12 @@ function _wireAuthEvents(sb){
         return;
       }
     }
-    if(_isRecovery){
+    if(_isRecovery || _resetOwed){
       // Force the auth screen visible — the PASSWORD_RECOVERY event
       // will mount the reset panel onto it.
       const auth = document.getElementById('auth');
       if(auth) auth.style.display='flex';
+      if(_resetOwed) _showPasswordResetPanel();   // no event: the client took the link at the first load
     }
     if(overlay) overlay.style.display='none';
     _wireAuthEvents(sb);
@@ -15997,11 +16029,9 @@ function _showPasswordResetPanel(){
   hide.forEach(id => { const el = document.getElementById(id); if(el) el.style.display = 'none'; });
   const tabs = card.querySelector('.auth-tabs');
   if(tabs) tabs.style.display = 'none';
-  // Already mounted? Just re-show.
-  let panel = document.getElementById('af-reset');
-  if(panel){ panel.style.display = ''; return; }
   // Get the email if Supabase hung onto a session for us — informational
-  // only, not an editable field.
+  // only, not an editable field. rs-v156: also for a form already open: another reset link opened in this browser
+  // is the one session now, and the form sets that person's password.
   let userHint = '';
   try{
     const sb = _initAuthClient();
@@ -16011,6 +16041,9 @@ function _showPasswordResetPanel(){
       if(hint && em) hint.textContent = em;
     });
   }catch(_){}
+  // Already mounted? Just re-show.
+  let panel = document.getElementById('af-reset');
+  if(panel){ panel.style.display = ''; return; }
   panel = document.createElement('div');
   panel.id = 'af-reset';
   panel.innerHTML = `
@@ -16044,6 +16077,14 @@ async function _submitNewPassword(){
   if(pw !== pw2){ showErr('Passwords do not match.'); return; }
   const sb = _initAuthClient();
   if(!sb){ showErr('Supabase not configured.'); return; }
+  // rs-v156: the browser holds one session. If another person's reset link was opened since, this form would set
+  // their password under the first person's name.
+  const who = _heldSession()?.user?.email, hint = document.getElementById('reset-email-hint');
+  if(who && hint && hint.textContent !== 'your account' && hint.textContent !== who){
+    hint.textContent = who;
+    showErr('Another reset link was opened in this browser, so this form now sets the password for ' + who + '. If that is not you, open your own link again.');
+    return;
+  }
   const btn = document.querySelector('#af-reset .abtn');
   if(btn) btn.textContent = 'Saving…';
   showErr('');
@@ -16053,6 +16094,7 @@ async function _submitNewPassword(){
     // Success — the recovery session is now a normal authenticated
     // session with the new password. Hydrate + launch the app.
     if(data?.user){ _hydrateUserFromSession(data.user); }
+    try{ localStorage.removeItem('rs.recovery'); }catch(_){}   // a sign-in like any other now (_isResetSession)
     // Strip the #access_token=... fragment from the URL so a manual
     // refresh doesn't re-trigger PASSWORD_RECOVERY.
     try{ history.replaceState({}, '', window.location.pathname + window.location.search); }catch(_){}
@@ -16078,21 +16120,26 @@ async function _submitNewPassword(){
   }
 }
 
+// The new-password form goes and the sign-in form comes back (cancelled, or the password saved: launchApp).
+function _closeResetPanel(){
+  document.getElementById('af-reset')?.remove();
+  ['af-login','at-login','at-reg','auth-sb-config'].forEach(id => { const el = document.getElementById(id); if(el) el.style.display = ''; });
+  const tabs = document.querySelector('#auth .auth-tabs');
+  if(tabs) tabs.style.display = '';
+}
+
 // Bail out of the recovery flow. Drops the recovery session and
 // returns the user to the login screen. They can request a fresh
 // reset link if they want to try again.
 async function _cancelPasswordReset(){
   try{
     const sb = _initAuthClient();
-    await sb?.auth?.signOut();
+    // rs-v156: the reset link's session only. The default (global) ended every sign-in of the person, on every device;
+    // and a form left open in another tab ended whatever sign-in the browser held by then (the reset done, or the next).
+    if(_isResetSession(_heldSession())) await sb?.auth?.signOut({ scope: 'local' });
   }catch(_){}
-  const panel = document.getElementById('af-reset');
-  if(panel) panel.remove();
-  // Re-show the regular login UI.
-  const show = ['af-login','at-login','at-reg','auth-sb-config'];
-  show.forEach(id => { const el = document.getElementById(id); if(el) el.style.display = ''; });
-  const tabs = document.querySelector('#auth .auth-tabs');
-  if(tabs) tabs.style.display = '';
+  try{ localStorage.removeItem('rs.recovery'); }catch(_){}
+  _closeResetPanel();
   // Clean the URL so PASSWORD_RECOVERY doesn't fire again on refresh.
   try{ history.replaceState({}, '', window.location.pathname + window.location.search); }catch(_){}
   showErr('');
@@ -16122,6 +16169,7 @@ async function doLogin(){
   try{
     const {data,error}=await sb.auth.signInWithPassword({email,password:pw});
     if(error) throw error;
+    document.getElementById('li-pw').value='';   // rs-v156: not left in the page (_endSession clears it too)
     _hydrateUserFromSession(data.user);
     if(btn) btn.textContent='Sign In';
     launchApp();
@@ -16193,6 +16241,7 @@ async function doRegister(){
     });
     if(error) throw error;
     if(data.user){
+      document.getElementById('rf-pw').value=''; document.getElementById('rf-pw2').value='';   // as doLogin
       _hydrateUserFromSession(data.user);
       if(btn) btn.textContent='Create Account';
       launchApp();
@@ -16268,10 +16317,13 @@ async function _endSession(elsewhere = false){
   const within = (ms, p) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
   clearTimeout(_saveTimeout); _saveTimeout=null;
   _modalClose();
+  // rs-v156: a password typed on the sign-in page stayed in its field: the next person pressed Sign In and was in.
+  document.querySelectorAll('#auth input[type="password"]').forEach(i => { i.value = ''; });
   // What is open over the page lies outside #app: it stayed on the sign-in page with its text (the PACS picker names
   // patients). An _rsConfirm dialog is answered Cancel; the others are made anew when they are opened.
+  // rs-v156: also the admin MFA gate and the authenticator enrollment (its secret), over the next person's app.
   document.querySelectorAll('#rs-confirm-title').forEach(t => t.closest('[role="dialog"]').querySelector('[data-rs-action="cancel"]').click());
-  ['coding-pacs-picker','ssm-modal','os-claim-modal','rationale-modal','phys-diag-modal','rs-cp-host','rs-notif-panel','rs-qa-popover','rs-ctx-menu'].forEach(id => document.getElementById(id)?.remove());
+  ['coding-pacs-picker','ssm-modal','os-claim-modal','rationale-modal','phys-diag-modal','rs-cp-host','rs-notif-panel','rs-qa-popover','rs-ctx-menu','rs-admin-mfa-gate','rs-mfa-enroll'].forEach(id => document.getElementById(id)?.remove());
   closeDriveTimeDetails();
   _clearPrivateChat();
   // Tear down realtime + polling
@@ -16333,7 +16385,7 @@ async function _endSession(elsewhere = false){
   // in the same browser. Keep the truly-user-scoped keys: theme, font
   // scale, SB config, auth token, dismissed announcements, scroll positions.
   try{
-    const _keep = new Set(['rs.theme.v1', 'rs.theme', 'rs.fontScale', 'rs.sso.domain', 'radscheduler-auth', 'rs.toolsTab']);
+    const _keep = new Set(['rs.theme.v1', 'rs.theme', 'rs.fontScale', 'rs.sso.domain', 'radscheduler-auth', 'rs.toolsTab', 'rs.recovery']);   // rs.recovery: a reset link's, maybe opened in another tab (removed below when this tab ends the session)
     const drop = [];
     for(let i = 0; i < localStorage.length; i++){
       const k = localStorage.key(i);
@@ -16350,7 +16402,7 @@ async function _endSession(elsewhere = false){
   if(!elsewhere){
     const sb=_initAuthClient();
     if(sb) try{ await within(6000, sb.auth.signOut()); }catch(e){}
-    try{ localStorage.removeItem('radscheduler-auth'); localStorage.setItem('rs.signout', String(Date.now())); }catch(_){}   // the other tabs (_wireAuthEvents)
+    try{ localStorage.removeItem('radscheduler-auth'); localStorage.removeItem('rs.recovery'); localStorage.setItem('rs.signout', String(Date.now())); }catch(_){}   // the other tabs (_wireAuthEvents)
   }
   // Clear session + per-practice state
   CU=null; _cuAuthId=null;
@@ -16427,7 +16479,17 @@ async function launchApp(){
   // The second invocation would double-load from Supabase. Use a module-level flag.
   if(launchApp._running) return;
   launchApp._running=true;
+  // rs-v156: signed out while it waited. A sign-in made meanwhile found this launch running and was dropped (the guard
+  // above): this one goes on with the next person's CU and a practice session reset under it, and stuck half signed in.
+  const gen = _practiceGeneration;
+  const ended = () => {
+    const over = !CU || _logoutPhase > 1 || _practiceGeneration !== gen;
+    if(over && CU && _logoutPhase <= 1) setTimeout(() => { if(CU) launchApp(); }, 0);   // the dropped sign-in's launch
+    return over;
+  };
   try{
+    showErr('');   // rs-v156: a notice for the last person (e.g. "last changes were not saved") is not the next one's
+    if(document.getElementById('af-reset')) _closeResetPanel();   // rs-v156: the reset is done; a sign-out shows the sign-in form
     document.getElementById('auth').style.display='none';
     document.getElementById('app').style.display='flex';
     // Apply the user's saved font scale, if any
@@ -16437,11 +16499,10 @@ async function launchApp(){
     const _bootNet = _bootNetPrefetch();   // requests only; applied below, after the MFA check
     if(roleAdmin && typeof _refreshMfaStatus === 'function'){
       try{ await _refreshMfaStatus(); }catch(_){}
-      if(!CU || _logoutPhase > 1) return;   // signed out while it waited (its getUser found the session ended)
+      if(ended()) return;   // signed out while it waited (its getUser found the session ended)
     }
     const adm = roleAdmin && _adminMfaOk();
-  document.getElementById('tb-nm').textContent=CU.first+' '+CU.last;
-  document.getElementById('tb-rl').textContent=isSU?(_adminMfaOk()?'Superuser (all practices)':'Superuser (MFA required)'):roleAdmin?(_adminMfaOk()?'Administrator':'Administrator (MFA required)'):'Physician / User';
+  document.getElementById('tb-nm').textContent=CU.first+' '+CU.last;   // the role label: _applyPrivilegedVisibility below
   const tbPrac=document.getElementById('tb-practice');
   // Preliminary label using just the practice ID until _PRACTICES is loaded from DB (below);
   // then we re-label with the proper practice name. Prevents "RadScheduler" placeholder flicker.
@@ -16477,7 +16538,7 @@ async function launchApp(){
         tbPrac.textContent = prac?prac.name : (_PRACTICE_ID&&_PRACTICE_ID!=='main'?_PRACTICE_ID:'');
       }
       const d=await (_bootNet ? _bootNet.row : _pullFromSupabase());
-      if(!CU || _logoutPhase > 1) return;   // signed out while it waited: no row, no leader election or poll in a signed-out tab
+      if(ended()) return;   // signed out while it waited: no row, no leader election or poll in a signed-out tab
       if(d){
         _applyRemoteData(d);
         if(si){si.textContent='✓ Synced';si.style.color='var(--green-t)';
@@ -17290,7 +17351,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v155';
+const _SW_VERSION = 'rs-v156';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18274,7 +18335,14 @@ _isRestoring=false;
     if(!raw) return;
     const c=JSON.parse(raw);
     if(!c.url||!c.key) return;
-    const _sb=supabase.createClient(c.url,c.key,{auth:{detectSessionInUrl:false}});   // sign-in and reset links are the app client's
+    // rs-v156: its own stored session ('sb-<ref>-auth-token') only ever came from links it took before rs-v155 (the app
+    // signs in under 'radscheduler-auth'); kept alive and never removed by a sign-out, it read the practice row on the
+    // sign-in page. Removed; the client stores nothing, so with no session it reads nothing (as for everyone else).
+    try{
+      const k = 'sb-' + new URL(c.url).hostname.split('.')[0] + '-auth-token';
+      Object.keys(localStorage).filter(x => x === k || x.startsWith(k + '-')).forEach(x => localStorage.removeItem(x));
+    }catch(_){}
+    const _sb=supabase.createClient(c.url,c.key,{auth:{detectSessionInUrl:false, persistSession:false, autoRefreshToken:false}});   // sign-in and reset links are the app client's
     // AUDIT FIX (2026-07 deep dive): preload the row for the practice this
     // browser LAST logged into (persisted at auth-hydration/switchPractice),
     // not the hardcoded 'main' row — which merged another practice's user
@@ -20090,7 +20158,7 @@ async function switchPractice(id,name){
     // SB config, auth token, dismissed announcements). Done BEFORE
     // we reassign _ROW_ID so any storage listeners that fire don't
     // see a mixed-practice state.
-    const _keepKeys = new Set(['rs.theme.v1', 'rs.theme', 'rs.fontScale', 'rs.sso.domain', 'radscheduler-auth', 'rs.toolsTab']);
+    const _keepKeys = new Set(['rs.theme.v1', 'rs.theme', 'rs.fontScale', 'rs.sso.domain', 'radscheduler-auth', 'rs.toolsTab', 'rs.recovery']);   // rs.recovery: _endSession
     try{
       const drop = [];
       for(let i = 0; i < localStorage.length; i++){
@@ -20297,7 +20365,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v155';
+const _RS_HTML_BUILD = 'rs-v156';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -65732,6 +65800,7 @@ async function _pushToSupabase(){
     );
     if(_looksLikeAuthFailure){
       console.warn('[RS] Push failed due to auth — attempting session refresh');
+      const tried = _heldSession()?.refresh_token;   // the sign-in that fails (see the question below)
       try{
         const refreshed = await _supabase.auth.refreshSession();
         if(!active()) return false;
@@ -65764,7 +65833,16 @@ async function _pushToSupabase(){
         );
         if(reauth && typeof doLogout === 'function'){
           // Don't await, and no final save: it would loop us right back here.
-          try{ doLogout({ forced: true, noSave: true }); }catch(_){}
+          // rs-v156: the question can wait in a background tab while the person signs out and someone signs in in
+          // another. What happened meanwhile reaches this tab after the answer (the storage some 50 ms after the
+          // events): the browser's session is ended only if it is still the one that failed. Else this tab only
+          // signs out, as for a sign-out elsewhere (_wireAuthEvents), unless such a sign-out came first.
+          const generation = _practiceGeneration;
+          setTimeout(() => {
+            if(!CU || _logoutPhase > 1 || _practiceGeneration !== generation) return;
+            const held = _heldSession(), same = !!held && held.user?.id === _cuAuthId && held.refresh_token === tried;
+            try{ doLogout({ forced: true, noSave: true, elsewhere: !same }); }catch(_){}
+          }, 500);
         }
         return false;
       }
