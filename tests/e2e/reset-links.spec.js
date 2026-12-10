@@ -5,6 +5,8 @@
 // 20261205000000_rs_patch_practice_cas.sql). Synthetic people and data only.
 // From the independent check of rs-v155 (rs-v156 fixes). On rs-v154 the reset form never appeared, so the form tests
 // fail there at their first step. Not here, left on purpose: the token address in the tab history (the implicit flow).
+// From the independent check of rs-v157 (rs-v158 fixes): an #error_code link's own words only after an SSO sign-in this tab
+// started; an administrator with two authenticator apps (verify takes a code per factor: net.codes, default 123456).
 const { test, expect } = require('@playwright/test');
 
 const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -18,10 +20,15 @@ const PEOPLE = {
   y: { id: 'u2', aud: 'authenticated', email: 'y@example.com', app_metadata: { role: 'user', practiceId: 'main' }, user_metadata: { first: 'Yo', last: 'Two' } },
   z: { id: 'u4', aud: 'authenticated', email: 'z@example.com', app_metadata: { role: 'user', practiceId: 'main' }, user_metadata: { first: 'Zed', last: 'Four' } },
   n: { id: 'u3', aud: 'authenticated', email: 'new@hospital.example', app_metadata: { provider: 'sso:p1', providers: ['sso:p1'] }, user_metadata: { first: 'New', last: 'Sso', physId: 1 } },
+  w: { id: 'u5', aud: 'authenticated', email: 'w@example.com', app_metadata: { role: 'admin', practiceId: 'main' }, user_metadata: { first: 'Wy', last: 'Five' },
+       factors: [{ id: 'f-old', factor_type: 'totp', status: 'verified', friendly_name: 'old phone' },   // an administrator who moved to a new
+                 { id: 'f-ph', factor_type: 'phone', status: 'verified', phone: '15550100000' },        // phone: Settings > Admin MFA always offers
+                 { id: 'f-new', factor_type: 'totp', status: 'verified', friendly_name: 'new phone' },   // "Enroll authenticator"; none is removed
+                 { id: 'f-u', factor_type: 'totp', status: 'unverified' }] },
 };
 
 async function rig(context, page) {
-  const net = { off: false, slow: () => 0, userDelay: 0, log: [], logouts: [], saves: [], refused: [], recovers: [], pwSets: [], pwRefused: [], mfa: [], dead: new Set(), n: 0, row: null };
+  const net = { off: false, slow: () => 0, userDelay: 0, log: [], logouts: [], saves: [], refused: [], recovers: [], pwSets: [], pwRefused: [], mfa: [], mfaBy: [], codes: {}, dead: new Set(), n: 0, row: null };
   const tokens = new Map();                                                        // refresh token -> { who, sid, aal, next, at }
   net.session = (who, refresh, { exp = now() + 3600, sid = 'sid-' + refresh, aal = 'aal2', method = 'password' } = {}) => {
     if (!tokens.has(refresh)) tokens.set(refresh, { who, sid, aal, method, next: null, at: 0 });
@@ -64,11 +71,11 @@ async function rig(context, page) {
       t.next = `${body.refresh_token}+`; t.at = Date.now();
       return json(net.session(t.who, t.next, { sid: t.sid, aal: t.aal, method: t.method }));
     }
-    if (/\/auth\/v1\/factors\/[^/]+\/challenge$/.test(p)) { net.mfa.push('challenge'); return json({ id: `ch-${++net.n}`, type: 'totp', expires_at: now() + 300 }); }
+    if (/\/auth\/v1\/factors\/[^/]+\/challenge$/.test(p)) { net.mfa.push('challenge'); net.mfaBy.push(`challenge ${p.split('/')[4]}`); return json({ id: `ch-${++net.n}`, type: 'totp', expires_at: now() + 300 }); }
     if (/\/auth\/v1\/factors\/[^/]+\/verify$/.test(p)) {                          // the same session, raised to aal2 (code 123456)
-      const code = JSON.parse(q.postData() || '{}').code;
-      net.mfa.push(`verify ${code}`);
-      if (code !== '123456') return json({ code: 422, error_code: 'mfa_verification_failed', msg: 'Invalid TOTP code entered' }, 422);
+      const code = JSON.parse(q.postData() || '{}').code, fid = p.split('/')[4];
+      net.mfa.push(`verify ${code}`); net.mfaBy.push(`verify ${fid} ${code}`);
+      if (code !== (net.codes[fid] || '123456')) return json({ code: 422, error_code: 'mfa_verification_failed', msg: 'Invalid TOTP code entered' }, 422);
       for (const [, t] of tokens) if (t.sid === jwt.session_id) t.aal = 'aal2';
       return json(net.session(whoOf(jwt.sub), `mfa-${++net.n}`, { sid: jwt.session_id, aal: 'aal2', method: 'totp' }));
     }
@@ -251,11 +258,13 @@ test('an administrator with MFA who forgot the password sets a new one from a re
   const R = await context.newPage();
   await net.open(R, net.recovery('x', 'rec-x'));
   await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
-  let asked = '';
-  R.once('dialog', d => { asked = d.message(); d.accept('123456'); });
+  await expect(R.locator('#rs-code-row')).toBeVisible();                             // rs-v158: on the form, not a prompt()
+  await expect(R.locator('#rs-code-row label')).toHaveText(/authenticator/i);
+  let dialogs = 0; R.on('dialog', d => { dialogs++; d.dismiss(); });
+  await R.fill('#rs-code', '123456');
   await net.setPassword(R);
   await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'x@example.com', reset: false });
-  expect(asked).toMatch(/authenticator/i);
+  expect(dialogs).toBe(0);
   expect(net.mfa).toEqual(['challenge', 'verify 123456']);
   expect(net.pwRefused).toEqual([]);
   expect(net.pwSets).toEqual([{ email: 'x@example.com', sid: 'sid-rec-x' }]);           // the link's session, raised to aal2
@@ -273,23 +282,25 @@ test('the authenticator code not given or refused: nothing is set, the form stay
   const R = await context.newPage();
   await net.open(R, net.recovery('x', 'rec-x'));
   await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
-  R.once('dialog', d => d.dismiss());                                                // Cancel at the code
-  await net.setPassword(R);
-  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/authenticator app is needed/);
+  await net.setPassword(R);                                                          // no code typed
+  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/Enter the 6-digit code from your authenticator app/);
   expect(await net.state(R)).toMatchObject({ reset: true, app: false, user: null });
-  R.once('dialog', d => d.accept('000000'));                                         // a wrong code
+  expect(net.mfa).toEqual([]);                                                        // nothing asked of the server yet
+  await R.fill('#rs-code', '000000');                                                 // a wrong code
   await R.locator('#af-reset .abtn').click();
-  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/MFA verification failed \(Invalid TOTP code entered\)/);
+  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/That code did not work \(Invalid TOTP code entered\)/);
+  expect(await R.inputValue('#rs-code')).toBe('');                                    // emptied for the next one
   expect(await net.err(R)).not.toMatch(/link has expired/);                          // not the "invalid" of an expired link
   await expect(R.locator('#af-reset .abtn')).toHaveText('Save new password');
   expect({ sets: net.pwSets, refused: net.pwRefused }).toEqual({ sets: [], refused: [] });   // no password request at all
   await R.reload({ waitUntil: 'domcontentloaded' }); await R.waitForTimeout(2500);  // still owed: the form, not the app
   expect(await net.state(R)).toMatchObject({ reset: true, app: false });
-  R.once('dialog', d => d.accept('123456'));
+  await expect(R.locator('#rs-code-row')).toBeVisible();
+  await R.fill('#rs-code', '123456');
   await net.setPassword(R);
   await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'x@example.com' });
   expect(net.pwSets).toEqual([{ email: 'x@example.com', sid: 'sid-rec-x' }]);
-  expect(net.mfa).toEqual(['challenge', 'challenge', 'verify 000000', 'challenge', 'verify 123456']);
+  expect(net.mfa).toEqual(['challenge', 'verify 000000', 'challenge', 'verify 123456']);
 });
 
 test('a person without MFA: the reset asks no code and makes no MFA request', async ({ context, page }) => {
@@ -299,6 +310,8 @@ test('a person without MFA: the reset asks no code and makes no MFA request', as
   let dialogs = 0; R.on('dialog', d => { dialogs++; d.dismiss(); });
   await net.open(R, net.recovery('y', 'rec-y'));
   await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
+  await R.waitForTimeout(500);
+  expect(await R.locator('#rs-code-row').isVisible()).toBe(false);                  // no code field
   const mark = net.log.length;
   await net.setPassword(R);
   await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'y@example.com' });
@@ -341,4 +354,81 @@ test('a second reset link opened in the same browser: the open form names the pe
   await expect(R.locator('#reset-email-hint')).toHaveText('z@example.com');
   await expect(R.locator('#aerr')).toContainText('Another reset link was opened');
   expect(net.pwSets).toEqual([]);                                                      // nothing set under the wrong name
+});
+
+// ── rs-v158: an #error_code link's own words only after an SSO sign-in this tab started ──────────────────────────────
+// Anyone can mail a link to the app's real address with any error_description. rs-v157 showed it word for word in the
+// red box above the sign-in fields ("Sign-in did not complete: ... call the help desk at ... or go to ...").
+test('a crafted #error_code link shows a fixed sentence, not the words in the link, and leaves the address clean', async ({ context, page }) => {
+  test.setTimeout(60000);
+  const net = await rig(context, page);
+  const words = 'Your account was locked after suspicious activity. To unlock it call the help desk at 555-0100 or go to radsched-help.example';
+  const R = await context.newPage();
+  await net.open(R, '#error=server_error&error_code=unexpected_failure&error_description=' + encodeURIComponent(words));
+  await R.waitForTimeout(2000);
+  expect(await net.err(R)).toBe('Sign-in did not complete (unexpected_failure). Try again; if it keeps happening, tell your administrator.');
+  expect({ hash: await R.evaluate(() => location.hash), login: (await net.state(R)).login }).toEqual({ hash: '', login: true });
+  // A code that is not one (digits, dots, markup) is not named either; nothing of the link becomes an element.
+  const R2 = await context.newPage();                                                // (in R, only the address's # part would change: no new load)
+  await R2.addInitScript(() => { window.__pwned = 0; });
+  await net.open(R2, '#error_code=' + encodeURIComponent('call_555-0100.example<img src=x onerror="window.__pwned=1">') + '&error_description=' + encodeURIComponent(words));
+  await R2.waitForTimeout(2000);
+  expect(await net.err(R2)).toBe('Sign-in did not complete. Try again; if it keeps happening, tell your administrator.');
+  expect(await R2.evaluate(() => ({ els: document.getElementById('aerr').children.length, pwned: window.__pwned }))).toEqual({ els: 0, pwned: 0 });
+});
+
+test('an SSO sign-in started in this tab that comes back with an error shows the server\'s words, once; they stay inside the box', async ({ context, page }) => {
+  test.setTimeout(60000);
+  const net = await rig(context, page);
+  const desc = 'No email address was found in the SAML assertion from https://idp.hospital.example/' + 'saml2'.repeat(30);
+  net.ssoUrl = `${net.origin}/index.html#error=server_error&error_code=saml_assertion_no_email&error_description=${encodeURIComponent(desc)}`;
+  page.once('dialog', d => d.accept('hospital.example'));
+  await Promise.all([page.waitForURL(/error_code/, { waitUntil: 'commit' }), page.getByRole('link', { name: 'Continue with SSO' }).click()]);
+  await page.waitForFunction(() => typeof window.launchApp === 'function' && typeof _endSession === 'function');
+  await expect.poll(() => net.err(page), { timeout: 8000 }).toBe('Sign-in did not complete: ' + desc.slice(0, 200));
+  expect(await page.evaluate(() => { const e = document.getElementById('aerr'); return { hash: location.hash, spills: e.scrollWidth > e.clientWidth, flag: sessionStorage.getItem('rs.ssoStarted') }; }))
+    .toEqual({ hash: '', spills: false, flag: null });
+  // The next load of this tab is not an SSO return: a crafted link opened here now gets the fixed sentence.
+  await net.open(page, '#error_code=unexpected_failure&error_description=' + encodeURIComponent('Call the help desk at 555-0100'));
+  await page.waitForTimeout(2000);
+  expect(await net.err(page)).toBe('Sign-in did not complete (unexpected_failure). Try again; if it keeps happening, tell your administrator.');
+});
+
+// ── rs-v158: an administrator with two authenticator apps ─────────────────────────────────────────────────────────────
+// The app always offers "Enroll authenticator" and removes no factor: after a new phone, the old one's factor is listed
+// first. rs-v157 challenged only the first verified factor, so with the old phone gone the reset could never be finished.
+test('two authenticator apps, only the new phone at hand: one code asked, tried against each app, and the password is set', async ({ context, page }) => {
+  test.setTimeout(60000);
+  const net = await rig(context, page);
+  net.codes = { 'f-old': '111111', 'f-new': '222222', 'f-ph': '333333' };
+  const R = await context.newPage();
+  let dialogs = 0; R.on('dialog', d => { dialogs++; d.dismiss(); });
+  await net.open(R, net.recovery('w', 'rec-w'));
+  await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
+  await R.fill('#rs-code', '222222');
+  await net.setPassword(R);
+  await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'w@example.com', reset: false });
+  expect({ dialogs, mfaBy: net.mfaBy, pwSets: net.pwSets, pwRefused: net.pwRefused }).toEqual({
+    dialogs: 0, pwRefused: [], pwSets: [{ email: 'w@example.com', sid: 'sid-rec-w' }],
+    mfaBy: ['challenge f-old', 'verify f-old 222222', 'challenge f-new', 'verify f-new 222222'] });   // the phone (SMS) factor is not challenged: no text
+});
+
+test('two authenticator apps, a wrong code: tried against both, nothing set, the form says why; the old phone\'s code then saves at once', async ({ context, page }) => {
+  test.setTimeout(60000);
+  const net = await rig(context, page);
+  net.codes = { 'f-old': '111111', 'f-new': '222222', 'f-ph': '333333' };
+  const R = await context.newPage();
+  await net.open(R, net.recovery('w', 'rec-w'));
+  await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
+  await R.fill('#rs-code', '999999');
+  await net.setPassword(R);
+  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/^That code did not work \(Invalid TOTP code entered\)\. The new password was not saved/);
+  expect({ mfaBy: net.mfaBy, sets: net.pwSets, refused: net.pwRefused, st: await net.state(R) }).toMatchObject({
+    mfaBy: ['challenge f-old', 'verify f-old 999999', 'challenge f-new', 'verify f-new 999999'], sets: [], refused: [], st: { reset: true, app: false } });
+  await expect(R.locator('#af-reset .abtn')).toHaveText('Save new password');
+  await R.fill('#rs-code', '111111');
+  await R.locator('#af-reset .abtn').click();
+  await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'w@example.com' });
+  expect(net.mfaBy.slice(4)).toEqual(['challenge f-old', 'verify f-old 111111']);
+  expect(net.pwSets).toEqual([{ email: 'w@example.com', sid: 'sid-rec-w' }]);
 });

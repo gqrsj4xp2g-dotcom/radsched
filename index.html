@@ -457,6 +457,7 @@ body{line-height:calc(1.4 * var(--user-density, 1))}
   margin-bottom:14px;
   display:none;
   line-height:1.4;
+  overflow-wrap:anywhere;   /* rs-v158: a long word (an address, a code) breaks inside the box, not past it */
 }
 .anote{font-size:12px;color:#86868b;text-align:center;margin-top:14px}
 .arole-row{display:flex;gap:6px;margin-bottom:10px}
@@ -15863,12 +15864,19 @@ function _wireAuthEvents(sb){
     // set-new-password form — so the password change never happens.
     const _isRecovery = /(?:^|[#?&])type=recovery(?:&|$)/.test(window.location.hash || '')
                      || /(?:^|[#?&])type=recovery(?:&|$)/.test(window.location.search || '');
+    // rs-v158: this tab started an SSO sign-in (doSSOLogin) and this is the page it came back to. Read once, at the next load.
+    let _ssoReturn = false;
+    try{ _ssoReturn = sessionStorage.getItem('rs.ssoStarted') === '1'; sessionStorage.removeItem('rs.ssoStarted'); }catch(_){}
     if(/(?:^|[#&])error_code=/.test(window.location.hash || '')){   // rs-v156: it said nothing, and the error stayed in the address
       // rs-v157: an email link's expiry in those words; another error (an SSO return) in the server's own.
-      const q = new URLSearchParams((window.location.hash || '').slice(1));
-      showErr(/otp_expired|^access_denied$/.test(q.get('error_code') || '')
+      // rs-v158: the server's own words only on the return of an SSO sign-in this tab started: anyone can mail a link to the
+      // app with any error_description, and it showed word for word above the sign-in fields. Otherwise a fixed sentence,
+      // naming the error code when it is one (lowercase words and underscores, as the auth server's are).
+      const q = new URLSearchParams((window.location.hash || '').slice(1)), code = q.get('error_code') || '';
+      showErr(/otp_expired|^access_denied$/.test(code)
         ? 'This email link has expired or was already used. Click "Forgot password?" to get a new one.'
-        : 'Sign-in did not complete: ' + String(q.get('error_description') || q.get('error_code')).slice(0, 200));
+        : _ssoReturn ? 'Sign-in did not complete: ' + String(q.get('error_description') || code).slice(0, 200)
+        : 'Sign-in did not complete' + (/^[a-z_]{1,40}$/.test(code) ? ' (' + code + ')' : '') + '. Try again; if it keeps happening, tell your administrator.');
       try{ history.replaceState({}, '', window.location.pathname + window.location.search); }catch(_){}
     }
     const {data:{session}}=await sb.auth.getSession();
@@ -16038,12 +16046,12 @@ function _showPasswordResetPanel(){
   // is the one session now, and the form sets that person's password.
   let userHint = '';
   try{
-    const sb = _initAuthClient();
+    const sb = _initAuthClient(), sid0 = _jwtClaims(_heldSession()?.access_token)?.session_id;
     sb?.auth?.getUser()?.then(({data, error}) => {
       const em = data?.user?.email;
       const hint = document.getElementById('reset-email-hint');
       if(hint && em) hint.textContent = em;
-      if(!em && document.getElementById('af-reset') && (error?.code === 'session_not_found' || error?.name === 'AuthSessionMissingError')) _resetLinkGone();   // rs-v157
+      if(!em && document.getElementById('af-reset') && (error?.code === 'session_not_found' || error?.name === 'AuthSessionMissingError')) _resetLinkGone(sid0);   // rs-v157
     });
   }catch(_){}
   // Already mounted? Just re-show.
@@ -16063,12 +16071,16 @@ function _showPasswordResetPanel(){
     <div class="afield"><label>Confirm new password</label>
       <input id="rs-pw2" type="password" autocomplete="new-password" placeholder="Repeat password" onkeydown="if(event.key==='Enter')_submitNewPassword()">
     </div>
+    <div class="afield" id="rs-code-row" style="display:none"><label>Code from your authenticator app</label>
+      <input id="rs-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="6 digits" onkeydown="if(event.key==='Enter')_submitNewPassword()">
+    </div>
     <button class="abtn" type="button" onclick="_submitNewPassword()">Save new password</button>
     <div style="text-align:center;margin-top:10px">
       <a href="#" onclick="event.preventDefault();_cancelPasswordReset()" style="font-size:11px;color:var(--txt3);text-decoration:none">Cancel and sign in normally</a>
     </div>
   `;
   card.appendChild(panel);
+  _resetCodeRow();   // rs-v158: the authenticator code is asked on the form when the person has MFA
   // Focus the new-password field for one-tap typing.
   setTimeout(() => { document.getElementById('rs-pw')?.focus(); }, 30);
 }
@@ -16097,29 +16109,62 @@ async function _submitNewPassword(){
   // aal1 session ("AAL2 session is required to update email or password when MFA is enabled"), and a reset link's is
   // aal1. With the form owed until a password is saved, such a person had no way on. The code first, as the MFA gate
   // asks it (_mfaChallengeAdmin): the link's session is raised to aal2 (the same session, still the reset's).
-  let factor = null;
+  // rs-v158: the code is typed on the form (#rs-code), not in prompt(): a mail app's built-in browser may show no prompt
+  // at all, and the link is spent by then. The field also shows after the server's own insufficient_aal (the stored user
+  // may not list a factor verified since); then the factors are read from the server.
+  let factors = [];
+  const row = document.getElementById('rs-code-row'), asked = !!row && row.style.display !== 'none';
   try{
     const lvl = (await sb.auth.mfa?.getAuthenticatorAssuranceLevel?.())?.data;   // the stored session's: no request
-    if(lvl?.nextLevel === 'aal2' && lvl.currentLevel !== 'aal2')
-      factor = _mfaFactorList((await sb.auth.mfa.listFactors())?.data).find(f => (f.status || '').toLowerCase() === 'verified');
+    if(lvl?.currentLevel !== 'aal2' && (lvl?.nextLevel === 'aal2' || asked))
+      factors = _mfaFactorList((await sb.auth.mfa.listFactors())?.data).filter(f => (f.status || '').toLowerCase() === 'verified');
   }catch(_){}   // not known: the save goes as before, and says what the server answers
-  if(factor) try{
-    const factorId = factor.id || factor.factorId;
-    const challenge = await sb.auth.mfa.challenge({ factorId });
-    if(challenge?.error) throw challenge.error;
-    const code = (prompt('Your account uses an authenticator app. Enter its 6-digit code to save the new password:') || '').trim();
+  // rs-v158: more than one authenticator app (a new phone enrolled beside the old one; the app removes none): the code is
+  // tried against each in turn, as the form cannot say which one it means and the person cannot sign in to choose. The
+  // first verified factor first, as before (an authenticator app's when there is one: _mfaFactorList lists those first);
+  // after it only authenticator apps (a phone factor's challenge would text a new code, which the one typed cannot be).
+  const tries = factors.filter((f, i) => !i || (f.factor_type || '').toLowerCase() === 'totp');
+  const _askCode = msg => {
+    if(btn) btn.textContent = 'Save new password';
+    if(row) row.style.display = '';
+    showErr(msg);
+    setTimeout(() => document.getElementById('rs-code')?.focus(), 30);
+  };
+  if(tries.length) try{
+    const code = (document.getElementById('rs-code')?.value || '').replace(/\s/g, '');
+    const sms = (tries[0].factor_type || '').toLowerCase() === 'phone';
     if(!code){
-      if(btn) btn.textContent = 'Save new password';
-      showErr('Not saved: the 6-digit code from your authenticator app is needed to set a new password. Press "Save new password" to enter it.');
+      if(sms){   // a phone factor: its code is sent by the challenge, so the challenge first, the code at the next press
+        const ch = await sb.auth.mfa.challenge({ factorId: tries[0].id || tries[0].factorId });
+        if(ch?.error) throw ch.error;
+        _resetSmsChallenge = { factorId: tries[0].id || tries[0].factorId, id: ch?.data?.id || ch?.data?.challengeId };
+        _askCode('A code was sent to your phone by text message. Enter it, then press "Save new password".');
+      } else _askCode('Enter the 6-digit code from your authenticator app, then press "Save new password".');
       return;
     }
-    const verified = await sb.auth.mfa.verify({ factorId, challengeId: challenge?.data?.id || challenge?.data?.challengeId, code });
-    if(verified?.error) throw verified.error;
+    for(const f of tries){
+      const factorId = f.id || f.factorId;
+      let challengeId = null;
+      if(_resetSmsChallenge && _resetSmsChallenge.factorId === factorId) challengeId = _resetSmsChallenge.id;
+      else {
+        const challenge = await sb.auth.mfa.challenge({ factorId });
+        if(challenge?.error) throw challenge.error;
+        challengeId = challenge?.data?.id || challenge?.data?.challengeId;
+      }
+      const verified = await sb.auth.mfa.verify({ factorId, challengeId, code });
+      if(!verified?.error){ _resetSmsChallenge = null; break; }
+      // Not this app's code: the next one. Any other refusal (an expired challenge, the session ended) is said as it is.
+      if(f === tries[tries.length - 1] || verified.error.code !== 'mfa_verification_failed') throw verified.error;
+    }
   }catch(e){
-    if(btn) btn.textContent = 'Save new password';
-    showErr('MFA verification failed (' + (e?.message || e) + '). The new password was not saved: press "Save new password" to try again.');
+    _resetSmsChallenge = null;
+    const wrong = e?.code === 'mfa_verification_failed';   // else: an expired challenge, MFA off on the server, the network
+    const c = document.getElementById('rs-code'); if(c && wrong) c.value = '';
+    _askCode((wrong ? 'That code did not work' : 'The code could not be checked') + ' (' + (e?.message || e) + '). The new password was not saved: '
+      + (wrong ? 'enter the current code and press "Save new password" again.' : 'press "Save new password" to try again.'));
     return;
   }
+  const _sid = _jwtClaims(_heldSession()?.access_token)?.session_id;   // rs-v158: the session this save goes with (_resetLinkGone)
   try{
     const { data, error } = await sb.auth.updateUser({ password: pw });
     if(error) throw error;
@@ -16144,8 +16189,10 @@ async function _submitNewPassword(){
       showErr('New password must be different from your old password.');
     } else if(msg.includes('weak') || msg.includes('characters')){
       showErr('Password too weak. Use at least 8 characters with a mix of letters/numbers.');
+    } else if(e?.code === 'insufficient_aal'){   // rs-v158: the server knows a factor the stored user did not list
+      _askCode('Your account uses an authenticator app: enter its 6-digit code, then press "Save new password" again.');
     } else if(e?.name === 'AuthSessionMissingError' || e?.code === 'session_not_found'){
-      _resetLinkGone();   // rs-v157: the reset was finished elsewhere (the phone), which ended this link's session
+      _resetLinkGone(_sid);   // rs-v157: the reset was finished elsewhere (the phone), which ended this link's session
     } else if(msg.includes('expired') || msg.includes('invalid')){
       showErr('The reset link has expired. Click "Forgot password?" again to get a fresh link.');
     } else {
@@ -16154,9 +16201,21 @@ async function _submitNewPassword(){
   }
 }
 
+// rs-v158: the code field of the new-password form shows when the session's person has MFA (force: the server said so).
+let _resetSmsChallenge = null;   // a phone factor's challenge (its text message sent), verified at the next press
+async function _resetCodeRow(force){
+  let need = !!force;
+  try{ const lvl = (await _initAuthClient()?.auth?.mfa?.getAuthenticatorAssuranceLevel?.())?.data; if(lvl?.nextLevel === 'aal2' && lvl.currentLevel !== 'aal2') need = true; }catch(_){}
+  const row = document.getElementById('rs-code-row'); if(row && need) row.style.display = '';
+  return need;
+}
 // rs-v157: the reset link's session has ended (the reset finished on another device ends the others): the form goes,
 // as it stayed with "Auth session missing!" and came back after a reload.
-async function _resetLinkGone(){
+async function _resetLinkGone(sid){
+  // rs-v158: sid, the session the failed request went with. A newer link opened meanwhile (another tab) is the browser's
+  // session now: it is left alone, and the form goes on with it.
+  const held = _jwtClaims(_heldSession()?.access_token)?.session_id;
+  if(sid && held && held !== sid){ showErr('A newer reset link is open in this browser. Press "Save new password" again.'); return; }
   // Its ended session goes too (as Cancel): kept, a reload opened the app on it.
   try{ if(_isResetSession(_heldSession())) await _initAuthClient()?.auth?.signOut({ scope: 'local' }); }catch(_){}
   try{ localStorage.removeItem('rs.recovery'); }catch(_){}
@@ -16246,9 +16305,11 @@ async function doSSOLogin(){
     const redirectTo = (window.location.origin && window.location.origin !== 'null')
       ? window.location.origin + window.location.pathname
       : window.location.href.split('#')[0].split('?')[0];
+    try{ sessionStorage.setItem('rs.ssoStarted', '1'); }catch(_){}   // rs-v158: the return may show the server's words (_checkSession)
     const { error } = await sb.auth.signInWithSSO({ domain, options:{ redirectTo } });
     if(error) throw error;
   }catch(e){
+    try{ sessionStorage.removeItem('rs.ssoStarted'); }catch(_){}
     showErr('SSO start failed: ' + (e?.message || e));
   }
 }
@@ -17395,7 +17456,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v157';
+const _SW_VERSION = 'rs-v158';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -20409,7 +20470,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v157';
+const _RS_HTML_BUILD = 'rs-v158';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
