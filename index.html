@@ -15623,6 +15623,7 @@ function clearAllData(){
 
 let USERS = /*USERS_START*/[]/*USERS_END*/;
 let CU = null;           // current user
+let _cuAuthId = null;    // CU's sign-in account id (_hydrateUserFromSession); the auth events compare it
 let _PRACTICE_ID='main'; // active practice row id
 let _PRACTICES=[];       // all practices (admin only for switching)
 
@@ -15662,7 +15663,9 @@ function _initAuthClient(){
   async function _gzipFetch(input, init){
     // Sign-out: the client removes whatever session is stored when the answer comes. Minutes later that is the next sign-in.
     if(/\/auth\/v1\/logout/.test(input) && AbortSignal.timeout) return fetch(input, { ...init, signal: AbortSignal.timeout(5000) });
-    if(!(typeof S === 'object' && S?.cfg?.gzipUploads === true)){
+    // A sign-in or reset link is read while the page script runs, before `let S`: reading S then throws, and the link was lost.
+    let gz = false; try{ gz = S?.cfg?.gzipUploads === true; }catch(_){}
+    if(!gz){
       return fetch(input, init);
     }
     if(!init || !init.body || typeof CompressionStream === 'undefined'){
@@ -15724,6 +15727,76 @@ function _initAuthClient(){
   return _supabase;
 }
 
+// Listen for cross-tab signouts and silent token refresh failures. If another tab
+// signs out, or our token can't be refreshed (user disabled / expired / revoked),
+// this fires with SIGNED_OUT and we tear down cleanly. Once per page, in every tab:
+// rs-v155 — a tab opened from a stored sign-in went to the app before this was
+// registered, so a sign-out in another tab left it open with the schedule.
+// A sign-out the server never heard of (offline) reaches no other tab through the
+// client, so _endSession also writes 'rs.signout' (the storage event below).
+// elsewhere: the session already ended in another tab or in the client, so this tab
+// does not end what the browser holds now: that is the next sign-in (maybe a colleague's).
+// Nor does it save: with the session gone that save goes out with no sign-in (refused) or
+// with the next person's; the sign-in page says the last changes were not saved.
+let _authEventsWired = false;
+function _wireAuthEvents(sb){
+  if(_authEventsWired || !sb) return;
+  _authEventsWired = true;
+  window.addEventListener('storage', e => {
+    if(e.key === 'rs.signout' && e.newValue && CU){
+      console.log('[RS] Signed out in another tab — logging out');
+      doLogout({ forced: true, noSave: true, elsewhere: true });
+    }
+  });
+  sb.auth.onAuthStateChange((event,sess)=>{
+    if(event==='SIGNED_OUT' && CU){
+      console.log('[RS] Auth state changed to SIGNED_OUT — logging out');
+      doLogout({ forced: true, noSave: true, elsewhere: true });
+    }
+    if(event==='TOKEN_REFRESHED'){
+      console.log('[RS] Auth token refreshed silently');
+    }
+    if((event==='SIGNED_IN' || event==='PASSWORD_RECOVERY') && CU && _cuAuthId && sess?.user?.id && sess.user.id !== _cuAuthId){
+      // A sign-in or reset link for another person was opened in another tab: the browser's one session is theirs now,
+      // and this tab would save its person's edits with it. By account id: the client repeats SIGNED_IN for the same
+      // person each time the tab comes back into view, and CU's email can differ from the sign-in's (the users list).
+      console.log('[RS] Another person signed in in this browser — logging out');
+      doLogout({ forced: true, noSave: true, elsewhere: true });
+    }
+    if(event==='PASSWORD_RECOVERY' && !CU){   // a tab in use is left alone: the link was opened in another tab
+      // User clicked the reset-password email link. Supabase has
+      // already processed the recovery token from the URL fragment
+      // (detectSessionInUrl:true above) and put us in a temporary
+      // recovery session. We need to (a) NOT auto-launch the app
+      // and (b) prompt for a new password, then call updateUser.
+      // Without this, the user just lands on the dashboard with
+      // their OLD password unchanged — looks like reset failed.
+      console.log('[RS] PASSWORD_RECOVERY event — showing reset panel');
+      // Make sure we're on the auth screen, not in the app.
+      const overlay = document.getElementById('session-restore-overlay');
+      if(overlay) overlay.style.display = 'none';
+      const auth = document.getElementById('auth');
+      if(auth) auth.style.display = 'flex';
+      const app = document.getElementById('app');
+      if(app) app.style.display = 'none';
+      try{ _showPasswordResetPanel(); }catch(e){ console.warn('[RS] reset panel err:', e); }
+    }
+    if(event==='SIGNED_IN' && !CU && sess?.user){
+      // E.g. user signed in from another tab — pick up the session here too. Only on the session the browser holds: a
+      // tab held up (a dialog, a frozen background tab) hears this some 50 ms before it sees the storage anew, and
+      // launchApp would send the ended session, which the client answers by removing what is stored - the new sign-in.
+      const open = () => {
+        let held = null; try{ held = JSON.parse(localStorage.getItem('radscheduler-auth') || 'null'); }catch(_){}
+        if(CU || held?.access_token !== sess.access_token) return false;
+        console.log('[RS] Cross-tab SIGNED_IN detected, hydrating');
+        _hydrateUserFromSession(sess.user);
+        if(CU) launchApp();
+        return true;
+      };
+      if(!open()) setTimeout(open, 500);
+    }
+  });
+}
 // On page load: check for an existing Supabase session — auto-login returning users.
 // We show a session-restore overlay during this check so the auth screen doesn't
 // flash before we know whether the user is already signed in. The overlay is
@@ -15771,6 +15844,7 @@ function _initAuthClient(){
         // Hide overlay just before launchApp swaps the screens, so the transition
         // is from "Restoring..." → app, never flashing the auth screen.
         if(overlay) overlay.style.display='none';
+        _wireAuthEvents(sb);   // rs-v155: a tab opened from a stored sign-in listens too (it returned before this)
         launchApp();
         return;
       }
@@ -15782,43 +15856,7 @@ function _initAuthClient(){
       if(auth) auth.style.display='flex';
     }
     if(overlay) overlay.style.display='none';
-    // Listen for cross-tab signouts and silent token refresh failures. If another tab
-    // signs out, or our token can't be refreshed (user disabled / expired / revoked),
-    // this fires with SIGNED_OUT and we tear down cleanly.
-    sb.auth.onAuthStateChange((event,sess)=>{
-      if(event==='SIGNED_OUT' && CU){
-        console.log('[RS] Auth state changed to SIGNED_OUT — logging out');
-        doLogout({ forced: true });
-      }
-      if(event==='TOKEN_REFRESHED'){
-        console.log('[RS] Auth token refreshed silently');
-      }
-      if(event==='PASSWORD_RECOVERY'){
-        // User clicked the reset-password email link. Supabase has
-        // already processed the recovery token from the URL fragment
-        // (detectSessionInUrl:true above) and put us in a temporary
-        // recovery session. We need to (a) NOT auto-launch the app
-        // and (b) prompt for a new password, then call updateUser.
-        // Without this, the user just lands on the dashboard with
-        // their OLD password unchanged — looks like reset failed.
-        console.log('[RS] PASSWORD_RECOVERY event — showing reset panel');
-        // Make sure we're on the auth screen, not in the app.
-        if(typeof CU !== 'undefined' && CU){ try{ CU = null; }catch(_){} }
-        const overlay = document.getElementById('session-restore-overlay');
-        if(overlay) overlay.style.display = 'none';
-        const auth = document.getElementById('auth');
-        if(auth) auth.style.display = 'flex';
-        const app = document.getElementById('app');
-        if(app) app.style.display = 'none';
-        try{ _showPasswordResetPanel(); }catch(e){ console.warn('[RS] reset panel err:', e); }
-      }
-      if(event==='SIGNED_IN' && !CU && sess?.user){
-        // E.g. user signed in from another tab — pick up the session here too
-        console.log('[RS] Cross-tab SIGNED_IN detected, hydrating');
-        _hydrateUserFromSession(sess.user);
-        if(CU) launchApp();
-      }
-    });
+    _wireAuthEvents(sb);
   }catch(e){
     console.warn('[RS] Session check failed:',e);
     if(overlay) overlay.style.display='none';
@@ -15909,7 +15947,7 @@ function _hydrateUserFromSession(sbUser){
     if(metaPhysId!=null) u.physId=metaPhysId;
     u.practiceId = _ROW_ID;
   }
-  CU=u;
+  CU=u; _cuAuthId = sbUser.id;
 }
 
 // Self-service password reset. Triggers Supabase's built-in
@@ -16185,8 +16223,8 @@ async function _saveBeforeLogout(ms){
 }
 let _logoutPhase = 0;   // 1: the user's own sign-out is saving or asking, 2: a forced one is saving, 3: the session is ending
 // forced: the session is already over (another tab, an expired or revoked sign-in), so nobody is asked and the last
-// save gets 4 seconds. noSave: the caller just saw that saving does not work.
-async function doLogout({ forced = false, noSave = false } = {}){
+// save gets 4 seconds. noSave: the caller just saw that saving does not work. elsewhere: see _wireAuthEvents.
+async function doLogout({ forced = false, noSave = false, elsewhere = false } = {}){
   const mine = forced ? 2 : 1, generation = _practiceGeneration;
   if(_logoutPhase >= mine) return;
   _logoutPhase = mine;
@@ -16222,11 +16260,11 @@ async function doLogout({ forced = false, noSave = false } = {}){
   says.textContent = 'Signing out…';
   cover.style.display = 'flex';
   document.getElementById('app').style.display = 'none';
-  try{ await _endSession(); }
+  try{ await _endSession(elsewhere); }
   finally { _logoutPhase = 0; cover.style.display = 'none'; says.textContent = text; document.getElementById('auth').style.display = 'flex'; }
   if(!saved) showErr('You were signed out before your last changes were saved. Check the schedule after you sign in.');
 }
-async function _endSession(){
+async function _endSession(elsewhere = false){
   const within = (ms, p) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
   clearTimeout(_saveTimeout); _saveTimeout=null;
   _modalClose();
@@ -16308,11 +16346,14 @@ async function _endSession(){
   }catch(_){}
   // Supabase auth signOut. Offline with an expired sign-in the client tries for half a minute and then keeps the
   // session, and a reload opened the app again without a password: it is removed here whatever the client did.
-  const sb=_initAuthClient();
-  if(sb) try{ await within(6000, sb.auth.signOut()); }catch(e){}
-  try{ localStorage.removeItem('radscheduler-auth'); }catch(_){}
+  // elsewhere: that was done where the session ended; what the browser holds now is the next sign-in.
+  if(!elsewhere){
+    const sb=_initAuthClient();
+    if(sb) try{ await within(6000, sb.auth.signOut()); }catch(e){}
+    try{ localStorage.removeItem('radscheduler-auth'); localStorage.setItem('rs.signout', String(Date.now())); }catch(_){}   // the other tabs (_wireAuthEvents)
+  }
   // Clear session + per-practice state
-  CU=null;
+  CU=null; _cuAuthId=null;
   _resetPracticeSession(); _clearSaveConflict('logout');   // again: an edit made while the server was being told
   USERS.length=0;
   _ROW_ID='main'; _PRACTICE_ID='main'; _PRACTICES.length=0;
@@ -16396,6 +16437,7 @@ async function launchApp(){
     const _bootNet = _bootNetPrefetch();   // requests only; applied below, after the MFA check
     if(roleAdmin && typeof _refreshMfaStatus === 'function'){
       try{ await _refreshMfaStatus(); }catch(_){}
+      if(!CU || _logoutPhase > 1) return;   // signed out while it waited (its getUser found the session ended)
     }
     const adm = roleAdmin && _adminMfaOk();
   document.getElementById('tb-nm').textContent=CU.first+' '+CU.last;
@@ -16435,6 +16477,7 @@ async function launchApp(){
         tbPrac.textContent = prac?prac.name : (_PRACTICE_ID&&_PRACTICE_ID!=='main'?_PRACTICE_ID:'');
       }
       const d=await (_bootNet ? _bootNet.row : _pullFromSupabase());
+      if(!CU || _logoutPhase > 1) return;   // signed out while it waited: no row, no leader election or poll in a signed-out tab
       if(d){
         _applyRemoteData(d);
         if(si){si.textContent='✓ Synced';si.style.color='var(--green-t)';
@@ -17247,7 +17290,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v154';
+const _SW_VERSION = 'rs-v155';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -18231,7 +18274,7 @@ _isRestoring=false;
     if(!raw) return;
     const c=JSON.parse(raw);
     if(!c.url||!c.key) return;
-    const _sb=supabase.createClient(c.url,c.key);
+    const _sb=supabase.createClient(c.url,c.key,{auth:{detectSessionInUrl:false}});   // sign-in and reset links are the app client's
     // AUDIT FIX (2026-07 deep dive): preload the row for the practice this
     // browser LAST logged into (persisted at auth-hydration/switchPractice),
     // not the hardcoded 'main' row — which merged another practice's user
@@ -20254,7 +20297,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v154';
+const _RS_HTML_BUILD = 'rs-v155';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
