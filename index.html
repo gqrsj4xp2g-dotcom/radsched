@@ -15864,7 +15864,11 @@ function _wireAuthEvents(sb){
     const _isRecovery = /(?:^|[#?&])type=recovery(?:&|$)/.test(window.location.hash || '')
                      || /(?:^|[#?&])type=recovery(?:&|$)/.test(window.location.search || '');
     if(/(?:^|[#&])error_code=/.test(window.location.hash || '')){   // rs-v156: it said nothing, and the error stayed in the address
-      showErr('This email link has expired or was already used. Click "Forgot password?" to get a new one.');
+      // rs-v157: an email link's expiry in those words; another error (an SSO return) in the server's own.
+      const q = new URLSearchParams((window.location.hash || '').slice(1));
+      showErr(/otp_expired|^access_denied$/.test(q.get('error_code') || '')
+        ? 'This email link has expired or was already used. Click "Forgot password?" to get a new one.'
+        : 'Sign-in did not complete: ' + String(q.get('error_description') || q.get('error_code')).slice(0, 200));
       try{ history.replaceState({}, '', window.location.pathname + window.location.search); }catch(_){}
     }
     const {data:{session}}=await sb.auth.getSession();
@@ -16035,10 +16039,11 @@ function _showPasswordResetPanel(){
   let userHint = '';
   try{
     const sb = _initAuthClient();
-    sb?.auth?.getUser()?.then(({data}) => {
+    sb?.auth?.getUser()?.then(({data, error}) => {
       const em = data?.user?.email;
       const hint = document.getElementById('reset-email-hint');
       if(hint && em) hint.textContent = em;
+      if(!em && document.getElementById('af-reset') && (error?.code === 'session_not_found' || error?.name === 'AuthSessionMissingError')) _resetLinkGone();   // rs-v157
     });
   }catch(_){}
   // Already mounted? Just re-show.
@@ -16088,6 +16093,33 @@ async function _submitNewPassword(){
   const btn = document.querySelector('#af-reset .abtn');
   if(btn) btn.textContent = 'Saving…';
   showErr('');
+  // rs-v157: a person with MFA (every administrator) sets a password only from a session verified with it: GoTrue refuses an
+  // aal1 session ("AAL2 session is required to update email or password when MFA is enabled"), and a reset link's is
+  // aal1. With the form owed until a password is saved, such a person had no way on. The code first, as the MFA gate
+  // asks it (_mfaChallengeAdmin): the link's session is raised to aal2 (the same session, still the reset's).
+  let factor = null;
+  try{
+    const lvl = (await sb.auth.mfa?.getAuthenticatorAssuranceLevel?.())?.data;   // the stored session's: no request
+    if(lvl?.nextLevel === 'aal2' && lvl.currentLevel !== 'aal2')
+      factor = _mfaFactorList((await sb.auth.mfa.listFactors())?.data).find(f => (f.status || '').toLowerCase() === 'verified');
+  }catch(_){}   // not known: the save goes as before, and says what the server answers
+  if(factor) try{
+    const factorId = factor.id || factor.factorId;
+    const challenge = await sb.auth.mfa.challenge({ factorId });
+    if(challenge?.error) throw challenge.error;
+    const code = (prompt('Your account uses an authenticator app. Enter its 6-digit code to save the new password:') || '').trim();
+    if(!code){
+      if(btn) btn.textContent = 'Save new password';
+      showErr('Not saved: the 6-digit code from your authenticator app is needed to set a new password. Press "Save new password" to enter it.');
+      return;
+    }
+    const verified = await sb.auth.mfa.verify({ factorId, challengeId: challenge?.data?.id || challenge?.data?.challengeId, code });
+    if(verified?.error) throw verified.error;
+  }catch(e){
+    if(btn) btn.textContent = 'Save new password';
+    showErr('MFA verification failed (' + (e?.message || e) + '). The new password was not saved: press "Save new password" to try again.');
+    return;
+  }
   try{
     const { data, error } = await sb.auth.updateUser({ password: pw });
     if(error) throw error;
@@ -16112,6 +16144,8 @@ async function _submitNewPassword(){
       showErr('New password must be different from your old password.');
     } else if(msg.includes('weak') || msg.includes('characters')){
       showErr('Password too weak. Use at least 8 characters with a mix of letters/numbers.');
+    } else if(e?.name === 'AuthSessionMissingError' || e?.code === 'session_not_found'){
+      _resetLinkGone();   // rs-v157: the reset was finished elsewhere (the phone), which ended this link's session
     } else if(msg.includes('expired') || msg.includes('invalid')){
       showErr('The reset link has expired. Click "Forgot password?" again to get a fresh link.');
     } else {
@@ -16120,6 +16154,16 @@ async function _submitNewPassword(){
   }
 }
 
+// rs-v157: the reset link's session has ended (the reset finished on another device ends the others): the form goes,
+// as it stayed with "Auth session missing!" and came back after a reload.
+async function _resetLinkGone(){
+  // Its ended session goes too (as Cancel): kept, a reload opened the app on it.
+  try{ if(_isResetSession(_heldSession())) await _initAuthClient()?.auth?.signOut({ scope: 'local' }); }catch(_){}
+  try{ localStorage.removeItem('rs.recovery'); }catch(_){}
+  _closeResetPanel();
+  try{ history.replaceState({}, '', window.location.pathname + window.location.search); }catch(_){}
+  showErr('This reset link no longer works: the password may have been set already. Sign in with it, or click "Forgot password?" for a new link.');
+}
 // The new-password form goes and the sign-in form comes back (cancelled, or the password saved: launchApp).
 function _closeResetPanel(){
   document.getElementById('af-reset')?.remove();
@@ -17351,7 +17395,7 @@ function _runLeaderElection(){
 // Download support fetches the deployed sibling sw.js so Settings cannot hand
 // admins an obsolete embedded worker. Keep this fallback empty on purpose:
 // if sw.js is missing, the correct fix is to deploy it beside index.html.
-const _SW_VERSION = 'rs-v156';
+const _SW_VERSION = 'rs-v157';
 const _SW_SOURCE = '';
 
 async function _serviceWorkerSourceForDownload(){
@@ -20365,7 +20409,7 @@ function _toggleMobileNav(force){
 // is built. The update lifecycle below compares this constant against
 // the deployed sw.js's CACHE_VERSION; a difference means the server has
 // a newer build than this tab is running (see "Update lifecycle").
-const _RS_HTML_BUILD = 'rs-v156';
+const _RS_HTML_BUILD = 'rs-v157';
 // rs-v114 hotfix: reload circuit-breaker. A stale cached shell vs a fresh
 // sw.js (or any errant reload path) can trap a device refreshing forever.
 // Cap auto-reloads at 3 per 30s (persisted in localStorage so it survives
@@ -36671,6 +36715,7 @@ async function changeMyPassword(){
   try{
     const { data, error } = await sb.auth.updateUser({ password: pw });
     if(error) throw error;
+    try{ localStorage.removeItem('rs.recovery'); }catch(_){}   // rs-v157: a reset link's session left open is done with too (_isResetSession)
     setStatus('✓ Password updated. Use it next time you sign in.','var(--green-t)');
     // Clear the inputs so the new password isn't left hanging on screen
     const e1 = document.getElementById('cp-new-pw');  if(e1) e1.value = '';

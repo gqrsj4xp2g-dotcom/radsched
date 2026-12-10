@@ -1,7 +1,8 @@
 // Sign-in and reset links (#access_token in the URL) reach the app's client (fixed in rs-v155).
 // Real vendored supabase-js; every request to a non-local host is answered by the fake auth / REST server below
-// (the rig of cross-tab-signout.spec.js, extended with /recover, PUT /user, /sso, aal per session, and the save
-// RPC's admin + aal2 check of 20261205000000_rs_patch_practice_cas.sql). Synthetic people and data only.
+// (the rig of cross-tab-signout.spec.js, extended with /recover, PUT /user, /sso, aal per session, the MFA challenge and
+// verify, GoTrue's aal2 rule for a password change, and the save RPC's admin + aal2 check of
+// 20261205000000_rs_patch_practice_cas.sql). Synthetic people and data only.
 // From the independent check of rs-v155 (rs-v156 fixes). On rs-v154 the reset form never appeared, so the form tests
 // fail there at their first step. Not here, left on purpose: the token address in the tab history (the implicit flow).
 const { test, expect } = require('@playwright/test');
@@ -20,7 +21,7 @@ const PEOPLE = {
 };
 
 async function rig(context, page) {
-  const net = { off: false, slow: () => 0, userDelay: 0, log: [], logouts: [], saves: [], refused: [], recovers: [], pwSets: [], dead: new Set(), n: 0, row: null };
+  const net = { off: false, slow: () => 0, userDelay: 0, log: [], logouts: [], saves: [], refused: [], recovers: [], pwSets: [], pwRefused: [], mfa: [], dead: new Set(), n: 0, row: null };
   const tokens = new Map();                                                        // refresh token -> { who, sid, aal, next, at }
   net.session = (who, refresh, { exp = now() + 3600, sid = 'sid-' + refresh, aal = 'aal2', method = 'password' } = {}) => {
     if (!tokens.has(refresh)) tokens.set(refresh, { who, sid, aal, method, next: null, at: 0 });
@@ -63,11 +64,25 @@ async function rig(context, page) {
       t.next = `${body.refresh_token}+`; t.at = Date.now();
       return json(net.session(t.who, t.next, { sid: t.sid, aal: t.aal, method: t.method }));
     }
+    if (/\/auth\/v1\/factors\/[^/]+\/challenge$/.test(p)) { net.mfa.push('challenge'); return json({ id: `ch-${++net.n}`, type: 'totp', expires_at: now() + 300 }); }
+    if (/\/auth\/v1\/factors\/[^/]+\/verify$/.test(p)) {                          // the same session, raised to aal2 (code 123456)
+      const code = JSON.parse(q.postData() || '{}').code;
+      net.mfa.push(`verify ${code}`);
+      if (code !== '123456') return json({ code: 422, error_code: 'mfa_verification_failed', msg: 'Invalid TOTP code entered' }, 422);
+      for (const [, t] of tokens) if (t.sid === jwt.session_id) t.aal = 'aal2';
+      return json(net.session(whoOf(jwt.sub), `mfa-${++net.n}`, { sid: jwt.session_id, aal: 'aal2', method: 'totp' }));
+    }
     if (/\/auth\/v1\/user/.test(p)) {
       if (!jwt) return json({ code: 401, msg: 'no session' }, 401);
       if (net.dead.has(jwt.session_id)) return json({ code: 403, error_code: 'session_not_found', msg: 'Session from session_id claim in JWT does not exist' }, 403);
       if (q.method() === 'PUT') {                                                  // updateUser({ password }): GoTrue ends the person's other sessions
         const body = JSON.parse(q.postData() || '{}');
+        // GoTrue (UserUpdate): a person with a verified MFA factor changes the password only from an aal2 session. Emulated
+        // here from the supabase/auth source, not checked against the real server.
+        if (body.password && (PEOPLE[whoOf(jwt.sub)].factors || []).some(f => f.status === 'verified') && jwt.aal !== 'aal2') {
+          net.pwRefused.push({ email: PEOPLE[whoOf(jwt.sub)].email, sid: jwt.session_id });
+          return json({ code: 401, error_code: 'insufficient_aal', msg: 'AAL2 session is required to update email or password when MFA is enabled.' }, 401);
+        }
         if (body.password) {
           net.pwSets.push({ email: PEOPLE[whoOf(jwt.sub)].email, sid: jwt.session_id });
           for (const [, t] of tokens) if (PEOPLE[t.who].id === jwt.sub && t.sid !== jwt.session_id) net.dead.add(t.sid);
@@ -127,6 +142,7 @@ async function rig(context, page) {
   net.recovery = (who, refresh) => net.link(net.session(who, refresh, { aal: 'aal1', method: 'otp' }), 'recovery');
   net.visible = p => p.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));   // the tab comes back into view
   net.setPassword = async (p, pw = 'Synthetic-Only-2!x') => { await p.fill('#rs-pw', pw); await p.fill('#rs-pw2', pw); await p.locator('#af-reset .abtn').click(); };
+  net.err = p => p.evaluate(() => { const e = document.getElementById('aerr'); return e && getComputedStyle(e).display !== 'none' ? e.textContent : ''; });
   return net;
 }
 
@@ -225,21 +241,69 @@ test('a leftover sb-<ref>-auth-token (a link opened under rs-v154) is removed an
   expect(seen.key).toBe(false);
 });
 
-test('OK: an administrator who resets the password lands at aal1: admin tools stay behind the MFA step-up', async ({ context, page }) => {
+// An administrator (MFA required) who forgot the password: GoTrue sets it only from an aal2 session, and a reset link's is
+// aal1. rs-v156 kept the person on the form (reload, new tab, back into view) with "Reset failed: AAL2 session is
+// required..." and no MFA step: no way to set a password. (rs-v155 opened the app on the link's session by mistake,
+// where the MFA gate and Settings > Change password got through.) The form now asks for the authenticator code first.
+test('an administrator with MFA who forgot the password sets a new one from a reset link: the authenticator code first', async ({ context, page }) => {
   test.setTimeout(60000);
   const net = await rig(context, page);
   const R = await context.newPage();
   await net.open(R, net.recovery('x', 'rec-x'));
   await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
+  let asked = '';
+  R.once('dialog', d => { asked = d.message(); d.accept('123456'); });
+  await net.setPassword(R);
+  await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'x@example.com', reset: false });
+  expect(asked).toMatch(/authenticator/i);
+  expect(net.mfa).toEqual(['challenge', 'verify 123456']);
+  expect(net.pwRefused).toEqual([]);
+  expect(net.pwSets).toEqual([{ email: 'x@example.com', sid: 'sid-rec-x' }]);           // the link's session, raised to aal2
+  await R.waitForTimeout(1500);
+  expect(await R.evaluate(() => ({ ok: _adminMfaOk(), lvl: _MFA_STATUS.currentLevel, gate: !!document.getElementById('rs-admin-mfa-gate'), mark: localStorage.getItem('rs.recovery') })))
+    .toEqual({ ok: true, lvl: 'aal2', gate: false, mark: null });
+  await R.evaluate(() => { S.physicians[0].last = 'Edited-in-A'; triggerSave(); });
+  await expect.poll(net.edited, { timeout: 10000 }).toBe('saved');
+  expect(net.refused).toEqual([]);
+});
+
+test('the authenticator code not given or refused: nothing is set, the form stays and says why; then the right code saves', async ({ context, page }) => {
+  test.setTimeout(90000);
+  const net = await rig(context, page);
+  const R = await context.newPage();
+  await net.open(R, net.recovery('x', 'rec-x'));
+  await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
+  R.once('dialog', d => d.dismiss());                                                // Cancel at the code
+  await net.setPassword(R);
+  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/authenticator app is needed/);
+  expect(await net.state(R)).toMatchObject({ reset: true, app: false, user: null });
+  R.once('dialog', d => d.accept('000000'));                                         // a wrong code
+  await R.locator('#af-reset .abtn').click();
+  await expect.poll(() => net.err(R), { timeout: 8000 }).toMatch(/MFA verification failed \(Invalid TOTP code entered\)/);
+  expect(await net.err(R)).not.toMatch(/link has expired/);                          // not the "invalid" of an expired link
+  await expect(R.locator('#af-reset .abtn')).toHaveText('Save new password');
+  expect({ sets: net.pwSets, refused: net.pwRefused }).toEqual({ sets: [], refused: [] });   // no password request at all
+  await R.reload({ waitUntil: 'domcontentloaded' }); await R.waitForTimeout(2500);  // still owed: the form, not the app
+  expect(await net.state(R)).toMatchObject({ reset: true, app: false });
+  R.once('dialog', d => d.accept('123456'));
   await net.setPassword(R);
   await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'x@example.com' });
-  await R.waitForTimeout(1500);
-  note({ type: 'admin-only shown', description: JSON.stringify(await R.evaluate(() => [...document.querySelectorAll('.admin-only')].filter(e => e.checkVisibility()).map(e => (e.id || e.tagName) + ':' + (e.textContent || '').trim().slice(0, 40)))) });
-  expect(await R.evaluate(() => ({ ok: _adminMfaOk(), lvl: _MFA_STATUS.currentLevel, gate: !!document.getElementById('rs-admin-mfa-gate'),
-    adminShown: [...document.querySelectorAll('.admin-only')].some(e => e.id !== 'dash-more-details' && e.checkVisibility()) })))   // the dashboard's read-only analytics follow the role alone
-    .toEqual({ ok: false, lvl: 'aal1', gate: true, adminShown: false });
-  await R.evaluate(() => { S.physicians[0].last = 'Edited-in-A'; triggerSave(); }); await R.waitForTimeout(3000);
-  expect(net.saves).toEqual([]);
+  expect(net.pwSets).toEqual([{ email: 'x@example.com', sid: 'sid-rec-x' }]);
+  expect(net.mfa).toEqual(['challenge', 'challenge', 'verify 000000', 'challenge', 'verify 123456']);
+});
+
+test('a person without MFA: the reset asks no code and makes no MFA request', async ({ context, page }) => {
+  test.setTimeout(60000);
+  const net = await rig(context, page);
+  const R = await context.newPage();
+  let dialogs = 0; R.on('dialog', d => { dialogs++; d.dismiss(); });
+  await net.open(R, net.recovery('y', 'rec-y'));
+  await expect(R.locator('#af-reset')).toBeVisible({ timeout: 8000 });
+  const mark = net.log.length;
+  await net.setPassword(R);
+  await expect.poll(() => net.state(R), { timeout: 15000 }).toMatchObject({ app: true, user: 'y@example.com' });
+  expect(net.pwSets).toEqual([{ email: 'y@example.com', sid: 'sid-rec-y' }]);
+  expect({ dialogs, mfa: net.mfa, factorReads: net.log.slice(mark).filter(l => /\/factors/.test(l.p)).length }).toEqual({ dialogs: 0, mfa: [], factorReads: 0 });
 });
 
 test('OK: an SSO sign-in (doSSOLogin) for a person with no practice or role opens an empty "not registered" app and writes nothing', async ({ context, page }) => {
